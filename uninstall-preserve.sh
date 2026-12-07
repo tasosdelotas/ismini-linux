@@ -161,6 +161,8 @@ if [ -z "$DESKTOP_DIR" ] || [ ! -d "$DESKTOP_DIR" ]; then
 fi
 rm -f "$DESKTOP_DIR/ismini.desktop"
 rm -f "$HOME/.local/share/applications/ismini.desktop"
+# Per-app dark-theme wrapper (install.sh generates it next to the launcher).
+rm -f "$HOME/ismini/ismini-launch" 2>/dev/null || true
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 
 # 2b) hicolor theme icons — install.sh writes 9 sizes under hicolor/*/apps/ and

@@ -271,8 +271,6 @@
   .sessions-drop .sess-row .sess-item { flex: 1; padding-right: 4px; }
   .sessions-drop .sess-del { flex: 0 0 auto; width: 30px; align-self: center; padding: 0; font-size: 16px; line-height: 1; color: var(--dim); background: none; border: 1px solid transparent; border-radius: 6px; cursor: pointer; }
   .sessions-drop .sess-del:hover { color: var(--err); background: rgba(248,81,73,.12); border-color: rgba(248,81,73,.3); }
-  .sessions-drop .sess-clear { display: block; width: 100%; margin-top: 6px; padding: 8px 12px; text-align: left; font: 12.5px/1.4 var(--mono); color: var(--err); background: rgba(248,81,73,.06); border: 1px solid rgba(248,81,73,.25); border-radius: 6px; cursor: pointer; }
-  .sessions-drop .sess-clear:hover { background: rgba(248,81,73,.14); border-color: rgba(248,81,73,.4); }
   #sudoBtn { background: rgba(126,201,143,.10); border-color: rgba(126,201,143,.4); color: #7ec98f; font-weight: 600; }
   #sudoBtn:hover:not(:disabled) { background: rgba(126,201,143,.2); }
   #sudoBtn.off { background: rgba(255,140,140,.10); border-color: rgba(255,140,140,.4); color: #ff9c9c; }
@@ -313,7 +311,15 @@
   .mm-item .mm-name { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 4px; }
   .mm-item .mm-sub { font-size: 11px; color: var(--dim); margin-top: 2px; line-height: 1.4; }
   .mm-item .mm-installed { color: var(--user); font-weight: 700; }
-  .mm-item .mm-size { font-size: 11px; color: var(--dim); margin-left: 8px; opacity: .7; font-weight: 400; }
+  .mm-item .mm-size { font-size: 10px; color: var(--dim); background: var(--panel2); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; font-weight: 600; letter-spacing: .3px; flex-shrink: 0; }
+  .mm-item .mm-icon-wrap { width: 32px; height: 32px; border-radius: 8px; flex-shrink: 0; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .mm-item .mm-icon-letter { font-weight: 700; font-size: 15px; color: rgba(0,0,0,.75); user-select: none; }
+  .mm-item .mm-icon-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .2s; }
+  /* Full-bleed family logo (LM Studio style): the logo art fills the whole
+     tile edge-to-edge — no colored background box behind it. */
+  .mm-item .mm-icon-wrap.has-logo { background: transparent !important; }
+  .mm-item .mm-icon-wrap.has-logo .mm-icon-img { position: static; width: 32px; height: 32px; object-fit: contain; opacity: 1; }
+  .mm-item .mm-desc { font-size: 10px; opacity: .65; line-height: 1.35; margin-top: 3px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .mm-details { flex: 1; overflow-y: auto; padding: 20px; }
   .mm-empty { color: var(--dim); text-align: center; margin-top: 20vh; }
   .mm-gated { border: 1px solid var(--warn); background: rgba(227,179,65,.08); border-radius: 8px; padding: 10px 12px; margin: 0 0 14px; font-size: 13px; line-height: 1.5; }
@@ -585,7 +591,7 @@
           <div class="help-row"><span class="help-key">📄</span><span class="help-desc">Pick a file on your PC and insert its path into the chat.</span></div>
           <div class="help-row"><span class="help-key">📁</span><span class="help-desc">Pick a folder and insert its path.</span></div>
           <div class="help-row"><span class="help-key">🖼️</span><span class="help-desc">Attach an image (JPEG, PNG, WebP, GIF) for ismini to see. Requires a Vision model.</span></div>
-          <div class="help-row"><span class="help-key">🎤 Mic</span><span class="help-desc">Voice dictation — speak, and your words appear in the box.</span></div>
+          <div class="help-row"><span class="help-key">🎤 Mic</span><span class="help-desc">Voice dictation — speak, and your words appear in the box. Stop, review, and edit before you send.</span></div>
           <div class="help-row"><span class="help-key">Send</span><span class="help-desc">Send the message (same as Enter).</span></div>
         </div>
 
@@ -694,6 +700,15 @@ import { createLiveResponseTracker } from "/live-tts.js";
     }
     document.addEventListener('keydown', unlockAudio, true);
     document.addEventListener('pointerdown', unlockAudio, true);
+    // Safety net: if the video can't load or play at all (missing file, codec
+    // hiccup, blocked autoplay), NEVER leave a black wall over the app — drop
+    // the backdrop so the welcome screen shows through. The fade-out on model
+    // ready still removes the element either way.
+    if (iv) {
+      iv.addEventListener('error', () => { introEl.style.background = 'transparent'; });
+      const p0 = iv.play();
+      if (p0 && p0.catch) p0.catch(() => { introEl.style.background = 'transparent'; });
+    }
   }
 
   function esc(s) {
@@ -851,7 +866,16 @@ import { createLiveResponseTracker } from "/live-tts.js";
   // result so the label reads like "read /home/…" instead of just "read". This is
   // what makes a right-click → Copy transcript actually show WHICH file/command was
   // used — otherwise the pasted text loses the evidence of what ismini did.
-  function toolTarget(name, result) {
+  function toolTarget(name, result, args) {
+    // PREFER the tool's REAL args (2026-12-02): the result-header fallback below
+    // used to show the model's own words when it hallucinated an argument — the
+    // greeting bug where the card read the model's own placeholder words as the
+    // location arg and made it look like a system bug. The args are what actually
+    // ran; show them.
+    if (args && typeof args === "object") {
+      const t = String(args.path || args.file || args.url || args.query || args.location || args.command || args.cmd || args.name || "").replace(/\s+/g, " ").trim();
+      if (t) return t.length > 120 ? t.slice(0, 117) + "…" : t;
+    }
     const s = String(result == null ? "" : result);
     let m = s.match(/^\[(?:read|exec|write|edit|delete|web_search|web_fetch|memory_add|memory_search|recall|skills)[^\]]*?\]\s*\n?/i);
     if (m) {
@@ -862,12 +886,12 @@ import { createLiveResponseTracker } from "/live-tts.js";
     return "";
   }
 
-  function addTool(name, result) {
+  function addTool(name, result, args) {
     closeLive();
     hideEmpty();
     const el = document.createElement("details");
     el.className = "toolcard";
-    const target = toolTarget(name, result);
+    const target = toolTarget(name, result, args);
     // Accessible name (aria-label) so the WHOLE card — even collapsed — reads as
     // "[read /path]" when a user copies the conversation. The visible label below
     // is what you see and right-click-copy; this keeps pasted transcripts complete.
@@ -1478,14 +1502,6 @@ import { createLiveResponseTracker } from "/live-tts.js";
         row.appendChild(del);
         sessionsDrop.appendChild(row);
       }
-      // "Clear all" button at the bottom (only when there's something to clear)
-      if (j.sessions && j.sessions.length) {
-        const clear = document.createElement("button");
-        clear.className = "sess-clear";
-        clear.textContent = "🗑 Clear all sessions";
-        clear.addEventListener("click", (e) => { e.stopPropagation(); clearAllSessions(); });
-        sessionsDrop.appendChild(clear);
-      }
     } catch {}
   }
 
@@ -1494,21 +1510,6 @@ import { createLiveResponseTracker } from "/live-tts.js";
     sessionsDrop.classList.toggle("open");
   });
   document.addEventListener("click", () => sessionsDrop.classList.remove("open"));
-
-  async function clearAllSessions() {
-    if (busy) { toast("Wait for ismini to finish, then clear"); return; }
-    if (!confirm("Delete ALL sessions? This cannot be undone.")) return;
-    try {
-      const r = await fetch('/api/sessions/delete-all', { method: "POST" });
-      if (!r.ok) { const j = await r.json().catch(()=>({})); return toast(j.error || "Clear failed"); }
-      closeLive();
-      chat.innerHTML = "";
-      emptyState();
-      sessionsDrop.classList.remove("open");
-      loadSessions();
-      toast("All sessions cleared");
-    } catch { toast("Clear failed"); }
-  }
 
   async function deleteSession(id, wasActive) {
     if (busy) { toast("Wait for ismini to finish, then delete"); return; }
@@ -1663,7 +1664,31 @@ import { createLiveResponseTracker } from "/live-tts.js";
     }
   }
 
-  imageBtn.addEventListener("click", () => imageInput.click());
+  // The attach-image button uses the SAME native picker as 📄/📁 (zenity → kdialog,
+  // dark-themed via the install wrapper) instead of Chromium's built-in <input
+  // type=file> dialog — which is a small LIGHT window that clashed with ismini's
+  // dark UI. The hidden input stays only as a fallback for browsers where the
+  // native picker is unavailable.
+  function dataUrlToBlob(dataUrl) {
+    try {
+      const [head, b64] = String(dataUrl).split(",");
+      const mime = head.match(/data:(.*?);/)?.[1] || "application/octet-stream";
+      return new Blob([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], { type: mime });
+    } catch { return null; }
+  }
+  imageBtn.addEventListener("click", async () => {
+    try {
+      const r = await fetch("/api/pick-file?mode=image");
+      const j = await r.json().catch(() => ({}));
+      if (j.ok && j.dataUrl) {
+        setAttachedImage({ name: j.name || "image", dataUrl: j.dataUrl });
+      } else if (!j.cancelled) {
+        imageInput.click();   // native picker unavailable → browser fallback
+      }
+    } catch {
+      imageInput.click();
+    }
+  });
   $("removeImageBtn").addEventListener("click", () => setAttachedImage(null));
   imageInput.addEventListener("change", () => {
     const file = imageInput.files?.[0];
@@ -1718,7 +1743,26 @@ import { createLiveResponseTracker } from "/live-tts.js";
       case "updateProgress": showUpdateProgress(ev.message || ev.step); break;
       case "tool":
         if (window.__isminiLiveOnDone) liveResponse.update("");
-        addTool(ev.name, ev.result);
+        addTool(ev.name, ev.result, ev.args);
+        // Tool calls can wedge the TTS engine (especially in Chrome/Chromium).
+        // Force a full engine reset to ensure it's alive for the next model response.
+        if ("speechSynthesis" in window && ttsEnabled) {
+          setTimeout(() => {
+            try {
+              // Full reset: cancel everything, then prime with a silent kick
+              speechSynthesis.cancel();
+              setTimeout(() => {
+                try {
+                  const kick = new SpeechSynthesisUtterance(" ");
+                  kick.volume = 0;
+                  kick.onend = () => {};
+                  kick.onerror = () => {};
+                  speechSynthesis.speak(kick);
+                } catch {}
+              }, 50);
+            } catch {}
+          }, 100);
+        }
         break;
       case "confirm": showConfirm(ev.tool, ev.detail); break;
       case "confirmed": hideConfirm(); break;
@@ -1742,7 +1786,6 @@ import { createLiveResponseTracker } from "/live-tts.js";
       case "reset": liveResponse.cancel(); closeLive(); chat.innerHTML = ""; emptyState(); break;
       case "sessionSwitched": resync(); break;
       case "sessionDeleted": resync(); loadSessions(); break;
-      case "sessionsCleared": closeLive(); chat.innerHTML = ""; emptyState(); loadSessions(); break;
       case 'backend':
         backendState = ev.state || 'idle';
         backendModel = ev.model || backendModel;
@@ -1930,8 +1973,17 @@ import { createLiveResponseTracker } from "/live-tts.js";
     let lastInputValue = "";
     let lastChangeTime = 0;
     let discardUntil = 0;
-    const VAD_TIMEOUT = 900;
-    const SPEAKER_SETTLE_MS = 3000;
+    // End-of-speech gap: how long the transcript may stay unchanged before the mic
+    // auto-stops and sends. 900ms was too short — natural mid-sentence pauses (e.g.
+    // after a name) cut the user off and sent incomplete messages. 1800ms tolerates
+    // a real pause without making the mic feel dead when speech actually finished.
+    const VAD_TIMEOUT = 1800;
+    // TTS audit #4: the old fixed 3000ms settle made the user wait 3 full seconds of
+    // silence after SHORT replies ("Okay.") before the mic reopened. Now: a short base
+    // delay + poll speechSynthesis.speaking until it's actually done (tryOpenMic already
+    // polls every 500ms before the settle starts), so long replies get the time they
+    // need and short replies get ~0.8s instead of 3s.
+    const SPEAKER_SETTLE_MS = 800;
     const DISCARD_MS = 1500;
     const liveBtn = $("liveBtn");
 
@@ -2072,6 +2124,10 @@ import { createLiveResponseTracker } from "/live-tts.js";
   closeLive = function () {
     const text = liveText;
     _origCloseLive();
+    // Route through speak() → speakRobust (TTS audit #5): the old code called the raw
+    // speak path here, so if the engine was wedged at close time the final utterance
+    // was dropped with no retry. speak() already goes through speakRobust, which does
+    // the settle-wait, start-verification, fresh-utterance retries and the silent kick.
     if (text && !window.__isminiLiveOnDone) speak(text);
   };
 
@@ -2092,7 +2148,31 @@ import { createLiveResponseTracker } from "/live-tts.js";
   });
 
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) cancelSpeech();
+    if (document.hidden) {
+      // Stop speech when the tab is hidden — BUT only if we're actually speaking, and never
+      // while a turn is still busy streaming. A blind cancel() here (the old behavior) fired
+      // whenever the tab lost focus during a long exec, which is exactly what wedges the
+      // speechSynthesis engine and causes the "silent after execs" bug. Guarding it means a
+      // mid-turn hidden-tab no longer kills the final TTS.
+      if (busy) return;
+      if ("speechSynthesis" in window && (speechSynthesis.speaking || speechSynthesis.pending)) {
+        cancelSpeech();
+      }
+    } else {
+      // TTS audit #3: when the tab becomes visible again, the engine may have been
+      // cancelled while hidden (or wedged by the hide itself). Re-prime it with a silent
+      // kick so the NEXT speak() lands on a live queue instead of silently no-op'ing.
+      // The kick is harmless when the engine is fine — it just queues one silent
+      // utterance. (We do NOT resume() here: after a cancel() there is nothing paused
+      // to resume — the same reason speakRobust dropped resume() long ago.)
+      if ("speechSynthesis" in window) {
+        try {
+          const kick = new SpeechSynthesisUtterance(" ");
+          kick.volume = 0;
+          speechSynthesis.speak(kick);
+        } catch {}
+      }
+    }
   });
 
   const settingsBtn = $("settingsBtn");
@@ -2200,34 +2280,118 @@ import { createLiveResponseTracker } from "/live-tts.js";
   }
 
   let speak;
+  // A bare cancel() is the known wedge trigger: calling speak() in the same tick (or
+  // right after) can drop the utterance or leave the queue dead. cancelSpeech is only
+  // ever used to STOP speech on user intent (TTS off, tab hidden) — never right before
+  // a speak() — so a bare cancel is correct here. Anything that cancels AND re-speaks
+  // goes through speakRobust, which does the settle-wait + kick + fresh-utterance retry.
   function cancelSpeech() {
     if ("speechSynthesis" in window) speechSynthesis.cancel();
   }
-  // Robust TTS: the old code did `speechSynthesis.cancel(); speechSynthesis.speak(u);`
+  // Robust TTS. The old code did `speechSynthesis.cancel(); speechSynthesis.speak(u);`
   // back-to-back. That is a known Chromium bug — calling speak() in the same tick as
-  // cancel() sometimes gets DROPPED, or the engine's queue wedges so later speak() calls
+  // cancel() sometimes gets DROPPED, or the engine's queue WEDGES so later speak() calls
   // silently do nothing. There was no retry/resume/verification anywhere, so an affected
   // turn was just silent (tasos: ~1 in 10 turns, started ~a month ago — a browser/OS
   // update shifted the race odds). This helper (1) waits a beat after cancel() before
-  // speaking, (2) verifies speech actually STARTED, and (3) retries with resume().
+  // speaking, (2) verifies speech actually STARTED, and (3) retries.
+  //
+  // TWO distinct failure modes are handled here:
+  //
+  // (a) DROPPED utterance — a SpeechSynthesisUtterance is SINGLE-USE. Once speak() is
+  //     called on it and it is dropped/consumed, calling speak() on the SAME object again
+  //     is a silent no-op. The old retry loop reused one utterance across all attempts, so
+  //     after the first drop every retry spoke a dead object and failed silently. Fix:
+  //     build a FRESH utterance on every attempt. (resume() was also removed — after a
+  //     cancel() there is nothing paused to resume, so it was a no-op.)
+  //
+  // (b) WEDGED engine — the real "silent after execs" cause. A cancel() at the wrong
+  //     moment (e.g. the visibilitychange handler firing while the tab is hidden during a
+  //     long exec, or a cancel() racing a speak()) can leave the speechSynthesis queue
+  //     dead: speaking/pending stay false and EVERY subsequent speak() silently no-ops.
+  //     A fresh-utterance retry can't fix this, because the engine itself is stuck. The
+  //     known Chromium workaround is to KICK the engine: cancel(), then speak a tiny
+  //     SILENT utterance to re-prime the queue, then speak the real text. We do that on
+  //     the final attempt before giving up.
   function speakRobust(utterance, onDone) {
     if (!("speechSynthesis" in window)) { if (onDone) onDone(); return; }
     let attempts = 0;
     const MAX = 3;
-    const trySpeak = () => {
-      const started = { v: false };
-      utterance.onstart = () => { started.v = true; };
-      utterance.onend = () => { if (onDone) onDone(); };
-      utterance.onerror = () => { if (onDone) onDone(); };
-      speechSynthesis.speak(utterance);
-      // Give the engine a moment to either start or silently drop it.
+    // Guard so the real text is spoken EXACTLY ONCE during the KICK phase. The kick's
+    // onend/onerror and the 300ms fallback can both try to speak the real text (a
+    // double-speak race that also fired onDone twice). kickSettled ensures only the first
+    // one wins. It is deliberately scoped to the kick phase only — the initial retry
+    // attempts (trySpeak) must still be able to re-speak a dropped utterance, so they do
+    // NOT check this flag.
+    const kickSettled = { v: false };
+    // Build a fresh, fully-configured utterance for a given attempt. We clone the text,
+    // rate, pitch and voice from the original so every retry is an independent live object.
+    const makeUtterance = () => {
+      const u = new SpeechSynthesisUtterance(utterance.text || "");
+      u.rate = utterance.rate || 1.0;
+      u.pitch = utterance.pitch || 1.0;
+      if (utterance.voice) u.voice = utterance.voice;
+      u.onstart = () => { startedRef.v = true; };
+      u.onend = () => { if (onDone) onDone(); };
+      u.onerror = () => { if (onDone) onDone(); };
+      return u;
+    };
+    const startedRef = { v: false };
+    const engineAlive = () => startedRef.v || speechSynthesis.speaking || speechSynthesis.pending;
+    // Speak the real text after a kick, but only if we haven't already settled it (kills
+    // the double-speak between kick.onend and the 300ms fallback).
+    const speakReal = () => {
+      if (kickSettled.v) return;
+      kickSettled.v = true;
+      startedRef.v = false;
+      speechSynthesis.speak(makeUtterance());
+      checkStart();
+    };
+    // Kick a wedged engine: cancel, then speak a SILENT utterance to re-prime the queue,
+    // then speak the real text. NOTE: the kick text is a single SPACE, not "" — some
+    // Chromium versions treat an empty utterance as "nothing to speak" and never re-prime
+    // the queue, so the wedge survives. A space is always queued and always fires onend.
+    const kickAndRetry = () => {
+      kickSettled.v = false;   // arm the guard fresh for this kick
+      try { speechSynthesis.cancel(); } catch {}
       setTimeout(() => {
-        if (started.v || speechSynthesis.speaking || speechSynthesis.pending) return; // it's going
+        try {
+          const kick = new SpeechSynthesisUtterance(" ");
+          kick.volume = 0;
+          kick.onend = speakReal;
+          kick.onerror = speakReal;
+          speechSynthesis.speak(kick);
+          // Fallback: if the silent kick never fires onend/onerror, speak the real text anyway.
+          setTimeout(speakReal, 300);
+        } catch { speakReal(); }
+      }, 80);
+    };
+    const checkStart = () => {
+      setTimeout(() => {
+        if (engineAlive()) return; // it's going
         attempts++;
-        if (attempts >= MAX) { if (onDone) onDone(); return; }   // give up after 3 tries
-        try { speechSynthesis.cancel(); } catch {}
-        setTimeout(() => { try { speechSynthesis.resume(); } catch {} trySpeak(); }, 80);
+        if (attempts >= MAX) {
+          // TTS audit #2: give up LOUDLY, not silently. A truly wedged engine used to
+          // leave the user with pure silence and no clue anything went wrong. A subtle
+          // toast tells them the turn's voice failed and that the next turn will retry.
+          try { toast("TTS failed this turn — it will retry on the next one"); } catch {}
+          if (onDone) onDone();
+          return;
+        }
+        // Kick on the FINAL TWO attempts (not just the last). The kick is only ever run
+        // when engineAlive() is false — i.e. we've PROVEN the utterance didn't start — so
+        // it can never touch healthy, actively-speaking audio. Giving the wedged engine
+        // one extra kick (Chrome 156+ wedges the queue more often than the old engine) is
+        // cheap insurance: if the first kick also lands in a bad moment, the second one
+        // usually re-primes the queue. Still guarded by kickSettled, so no double-speak.
+        if (attempts >= MAX - 2) kickAndRetry();                  // 2nd-to-last & last: kick
+        else { try { speechSynthesis.cancel(); } catch {}; setTimeout(trySpeak, 80); }
       }, 250);
+    };
+    const trySpeak = () => {
+      startedRef.v = false;
+      speechSynthesis.speak(makeUtterance());
+      checkStart();
     };
     try { speechSynthesis.cancel(); } catch {}
     setTimeout(trySpeak, 60);   // let cancel() settle before speaking
@@ -2236,12 +2400,48 @@ import { createLiveResponseTracker } from "/live-tts.js";
     if (!ttsEnabled || !("speechSynthesis" in window)) return;
     const clean = textForSpeech(text);
     if (!clean) return;
-    const u = new SpeechSynthesisUtterance(clean);
-    u.rate = 1.0;
-    u.pitch = 1.0;
-    const v = currentVoice();
-    if (v) u.voice = v;
-    speakRobust(u, null);
+    // Chrome/Chromium has issues with very long utterances (wedges the engine).
+    // Chunk long text into sentences and speak them sequentially.
+    const MAX_CHUNK = 200; // characters per chunk
+    if (clean.length <= MAX_CHUNK) {
+      const u = new SpeechSynthesisUtterance(clean);
+      u.rate = 1.0;
+      u.pitch = 1.0;
+      const v = currentVoice();
+      if (v) u.voice = v;
+      speakRobust(u, null);
+      return;
+    }
+    // Split into sentences, then chunk
+    const sentences = clean.split(/(?<=[.!?])\s+/);
+    const chunks = [];
+    let current = '';
+    for (const s of sentences) {
+      if ((current + ' ' + s).length > MAX_CHUNK && current) {
+        chunks.push(current.trim());
+        current = s;
+      } else {
+        current = current ? current + ' ' + s : s;
+      }
+    }
+    if (current.trim()) chunks.push(current.trim());
+    // Speak chunks sequentially
+    let idx = 0;
+    const speakNext = () => {
+      if (idx >= chunks.length) return;
+      const u = new SpeechSynthesisUtterance(chunks[idx]);
+      u.rate = 1.0;
+      u.pitch = 1.0;
+      const v = currentVoice();
+      if (v) u.voice = v;
+      const currentIdx = idx;
+      u.onend = () => { if (currentIdx === idx) { idx++; speakNext(); } };
+      u.onerror = () => { if (currentIdx === idx) { idx++; speakNext(); } };
+      speechSynthesis.speak(u);
+      // Note: idx is incremented in onend/onerror, NOT here.
+      // The old code had idx++ here which caused double-increment and skipped chunks.
+    };
+    speakNext();
   };
 
   settingsBtn.addEventListener("click", (e) => {
@@ -2300,6 +2500,8 @@ import { createLiveResponseTracker } from "/live-tts.js";
       else { mmBody.hidden = true; mmEmpty.hidden = false; }
       // Fire-and-forget: enrich the visible list with description + recommended size.
       enrichModelList(mmModels.slice(0, 30));
+      // Fire-and-forget: resolve official model-family orgs for real logos (LM Studio style).
+      enrichModelOrgs(mmModels.slice(0, 30));
     } catch (err) {
       mmList.innerHTML = '<p style="color:var(--err);padding:12px">' + err.message + '</p>';
     }
@@ -2328,6 +2530,208 @@ import { createLiveResponseTracker } from "/live-tts.js";
     } catch {}
   }
 
+  // ── cleanModelName: LM Studio-style display names ──
+  // Strips repo junk (-GGUF, -UD-Q4_K_XL, quant tags, -Bf16…) and pretty-cases
+  // the rest: "qwen4-35b-a3b" → "Qwen4 35B A3B". The real ID stays in data-id.
+  const MM_QUANT_RE = /[-_ ]?(ud[-_ ]?)?(iq[0-9]+[a-z0-9_]*|q[0-9]+[_a-z0-9]*|bf16|f16|fp8|fp16|mxfp4|gguf|mlx|awq|gptq|exl2|exl3|instruct|chat|abliterated|uncensored|reasoning|vision)[-_. 0-9a-z]*$/i;
+  function cleanModelName(id) {
+    let n = id.split('/').pop();
+    n = n.replace(MM_QUANT_RE, '');            // strip trailing junk/quant tags
+    n = n.replace(/[-_]+$/, '');               // trailing separators
+    n = n.replace(/[-_]+/g, ' ');              // separators → spaces
+    // Pretty-case known tokens; keep version-ish tokens (qwen4, mixtral-8x7b) readable
+    const KNOWN = { qwen: 'Qwen', llama: 'Llama', gemma: 'Gemma', mistral: 'Mistral',
+      mixtral: 'Mixtral', phi: 'Phi', deepseek: 'DeepSeek', qwen2: 'Qwen2', qwen3: 'Qwen3',
+      claude: 'Claude', falcon: 'Falcon', command: 'Command', nemotron: 'Nemotron',
+      smol: 'Smol', hermes: 'Hermes', open: 'Open', olmo: 'OLMo', granite: 'Granite' };
+    n = n.split(' ').map(w => {
+      const lw = w.toLowerCase();
+      if (KNOWN[lw]) return KNOWN[lw];
+      if (/^[a-z]+[0-9]+[a-z0-9]*$/i.test(w)) return w.replace(/^([a-z]+)/i, m => KNOWN[m.toLowerCase()] || (m[0].toUpperCase() + m.slice(1)));
+      if (/^[a-z]+$/i.test(w) && w.length <= 3) return w.toUpperCase(); // moe, a3b etc.
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    }).join(' ');
+    return n.trim() || id;
+  }
+
+  // Deterministic color for a model's monogram tile (same input → same color)
+  function monoColor(seed) {
+    let h = 0; for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
+    return `hsl(${h % 360} 55% 62%)`;
+  }
+
+  // ── modelIcon: bundled color family logo, monogram tile as fallback ──
+  // Each model family maps to a local, same-origin PNG (web/icons/color/) served
+  // by web.js — no remote fetch, no CSP problems, works offline. Families with no
+  // bundled logo keep the deterministic monogram tile. The old HF-avatar overlay
+  // is gone: HF avatars 302 to cdn-avatars.huggingface.co, which the strict CSP
+  // blocked, so every row showed a bare tile anyway.
+  const FAMILY_ICON_MAP = [
+    [/^qwen|^tongyi/, 'qwen'],
+    [/^llama|^meta-llama|^meta/, 'meta'],
+    [/^gemma/, 'google'],
+    [/^mistral|^mixtral|^magistral/, 'mistral'],
+    [/^deepseek/, 'deepseek'],
+    [/^phi/, 'microsoft'],
+    [/^nemotron/, 'nvidia'],
+    [/^openai|^gpt-|^gpt$/, 'openai'],
+    [/^command|^cohere/, 'cohere'],
+    [/^kimi/, 'kimi'],
+    [/^groq/, 'groq'],
+    [/^rwkv/, 'rwkv'],
+    [/^yi-|^yi$/, 'yi'],
+    [/^grok|^xai/, 'xai'],
+    [/^gemini/, 'gemini'],
+  ];
+  function familyIconName(modelId) {
+    const fam = familyKey(modelId).toLowerCase();
+    for (const [re, name] of FAMILY_ICON_MAP) if (re.test(fam)) return name;
+    return '';
+  }
+
+  // Families whose official mark is monochrome (white) — they need a dark
+  // background tile so the white logo reads on the UI. Everything else is
+  // full-bleed color, no background.
+  const MONO_LOGOS = new Set(['openai', 'xai']);
+
+  function modelIcon(modelId, author) {
+    const letter = (cleanModelName(modelId)[0] || '?').toUpperCase();
+    const color = monoColor(modelId);
+    const iconName = familyIconName(modelId);
+    if (iconName) {
+      // LM Studio style: the logo art fills the whole tile edge-to-edge.
+      // Monochrome (white) marks get a dark tile so they stay visible.
+      const bg = MONO_LOGOS.has(iconName) ? 'background:#1a1a1e' : '';
+      return '<div class="mm-icon-wrap has-logo" style="' + bg + '">' +
+        '<img class="mm-icon-img" src="/icons/' + iconName + '.png" alt="" loading="lazy" ' +
+          'onerror="this.parentNode.classList.remove(\'has-logo\');this.remove()">' +
+      '</div>';
+    }
+    return '<div class="mm-icon-wrap" style="background:' + color + '">' +
+      '<span class="mm-icon-letter">' + esc(letter) + '</span>' +
+    '</div>';
+  }
+
+  // ── Official-org resolution: LM Studio shows the real model-family logo ──
+  // Community re-uploads (lmstudio-community, unsloth…) have no logo. We resolve
+  // each model to its OFFICIAL org two ways and verify it has an avatar:
+  //   1. base_model tags — re-uploads declare their real source, e.g.
+  //      "base_model:Qwen/Qwen4-35B-A3B" → org "Qwen". This is the reliable one.
+  //   2. Known family keywords in the search results (qwen→Qwen, gemma→google…)
+  // Then we verify the org actually has an HF avatar before using it.
+  // Results are cached in-memory for the session. No LM Studio dependency.
+  const mmOrgCache = {};   // familyKey → official org name ('' = none found)
+  const mmOrgPending = {}; // familyKey → in-flight fetch promise
+
+  // Group key for a model: the family stem, e.g. "qwen4-35b-a3b", "gemma-4"
+  function familyKey(modelId) {
+    let n = modelId.split('/').pop().toLowerCase();
+    n = n.replace(/[-_ ]?(gguf|mlx|instruct|chat|reasoning|vision|coding|distill|fable|turbo|edit|embedding|split|two|four|quantized|static|bf16|f16|fp8|q[0-9][a-z0-9_]*|ud[-_ ]?[a-z0-9_]*)[-_. 0-9a-z]*$/g, '');
+    n = n.replace(/[-_. ]+[0-9.]+[bmk]?[-_. ]*(of[-_ ]?[0-9]+)?$/g, ''); // strip sizes/variants
+    n = n.replace(/[-_. ]+(v[0-9]+([.0-9]*)|latest|new)$/g, '');          // strip versions
+    return n.replace(/[-_. ]+$/g, '').trim() || modelId.split('/').pop();
+  }
+
+  // Does this HuggingFace org actually have an avatar image? (cache per org)
+  const mmAvatarCache = {}; // org → true/false
+  async function orgHasAvatar(org) {
+    if (!org) return false;
+    const k = org.toLowerCase();
+    if (mmAvatarCache[k] !== undefined) return mmAvatarCache[k];
+    try {
+      const r = await fetch('https://huggingface.co/api/avatars/' + encodeURIComponent(org), { method: 'HEAD' });
+      mmAvatarCache[k] = r.ok;
+    } catch { mmAvatarCache[k] = false; }
+    return mmAvatarCache[k];
+  }
+
+  async function resolveOrgFor(family) {
+    if (mmOrgCache[family] !== undefined) return mmOrgCache[family];
+    if (mmOrgPending[family]) return mmOrgPending[family];
+    mmOrgPending[family] = (async () => {
+      try {
+        const r = await fetch('/api/huggingface/models?search=' + encodeURIComponent(family) + '&sort=downloads&limit=50&official=0');
+        if (!r.ok) throw new Error('search failed');
+        const j = await r.json();
+        const models = j.models || [];
+
+        // Strategy 1: base_model tags — the most reliable signal. Re-uploads
+        // declare their real source: "base_model:Qwen/Qwen4-35B-A3B" → "Qwen".
+        const tagVotes = {}; // org → count
+        for (const m of models) {
+          for (const t of (m.tags || [])) {
+            const mt = /^base_model:([^/]+)\//.exec(t);
+            if (mt) {
+              const org = mt[1];
+              tagVotes[org] = (tagVotes[org] || 0) + 1;
+            }
+          }
+        }
+        let bestOrg = '';
+        let bestVotes = 0;
+        for (const [org, votes] of Object.entries(tagVotes)) {
+          if (votes > bestVotes) { bestVotes = votes; bestOrg = org; }
+        }
+
+        // Strategy 2: known family keywords → official org mapping (fallback)
+        if (!bestOrg) {
+          const fam = family.toLowerCase();
+          const FAMILY_ORGS = [
+            [/^qwen/, 'Qwen'], [/^tongyi|^qwen/, 'Qwen'],
+            [/^llama/, 'meta-llama'], [/^meta/, 'meta-llama'],
+            [/^gemma/, 'google'], [/^mistral/, 'mistralai'], [/^magistral/, 'mistralai'],
+            [/^deepseek/, 'deepseek-ai'], [/^phi/, 'microsoft'],
+            [/^nemotron/, 'nvidia'], [/^smol/, 'HuggingFaceTB'], [/^granite/, 'ibm-granite'],
+            [/^falcon/, 'tiwo'], [/^command/, 'CohereForAI'], [/^olmo/, 'allenai'],
+          ];
+          for (const [re, org] of FAMILY_ORGS) {
+            if (re.test(fam)) { bestOrg = org; break; }
+          }
+        }
+
+        // Verify the candidate org actually has an avatar; if not, try the
+        // most-downloaded non-community author as a last resort.
+        if (bestOrg && !(await orgHasAvatar(bestOrg))) bestOrg = '';
+        if (!bestOrg) {
+          const COMMUNITY = new Set(['lmstudio-community', 'mradermacher', 'bartowski', 'unsloth',
+            'thebloke', 'quantfactory', 'maziyarpanahi', 'hazazarai', 'ggml-org', 'community',
+            'openuncensored', 'atomicchat', 'strata-engine', 'jesdga', 'orcarouter', 'synthetic0x']);
+          let best = '', bestDl = -1;
+          for (const m of models) {
+            const org = (m.author || '').toLowerCase();
+            if (!org || COMMUNITY.has(org)) continue;
+            const dl = m.downloads || 0;
+            if (dl > bestDl) { bestDl = dl; best = org; }
+          }
+          if (best && !(await orgHasAvatar(best))) best = '';
+          bestOrg = best;
+        }
+
+        mmOrgCache[family] = bestOrg || '';
+        return mmOrgCache[family];
+      } catch {
+        mmOrgCache[family] = ''; // don't retry forever on failure
+        return '';
+      } finally {
+        delete mmOrgPending[family];
+      }
+    })();
+    return mmOrgPending[family];
+  }
+
+  // Kick off org resolution for the visible families, then re-render once settled.
+  function enrichModelOrgs(models) {
+    const families = [...new Set(models.map(m => familyKey(m.id)))].slice(0, 40);
+    let settled = 0, changed = false;
+    for (const fam of families) {
+      resolveOrgFor(fam).then(org => {
+        settled++;
+        if (org) changed = true;
+        if (settled === families.length && changed) renderModelList();
+      });
+    }
+  }
+
   // ── renderModelList: size + description for every row (batch-enriched) ──
   function renderModelList() {
     if (!mmModels.length) { mmList.innerHTML = '<p style="color:var(--dim);padding:12px">No official models found.</p>'; return; }
@@ -2338,18 +2742,22 @@ import { createLiveResponseTracker } from "/live-tts.js";
       // Size: prefer params from name (8B/70B), then recommended GGUF size, then total
       const params = m.size || en.params || en.size || '';
       const recSize = en.recommendedSize || '';
-      const sizeTag = params ? `<span class="mm-size">${params}</span>` : (recSize ? `<span class="mm-size">${recSize}</span>` : '');
-      // Description snippet (batch-enriched or clicked-through cache)
+      const sizeTag = params ? `<span class="mm-size">${esc(params)}</span>` : (recSize ? `<span class="mm-size">${esc(recSize)}</span>` : '');
+      // Description: proper 2-line clamp (CSS handles the ellipsis)
       const desc = en.description || '';
-      const descSnippet = desc
-        ? '<br><span style="opacity:.7;font-size:10px;line-height:1.3;display:block;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px">' + esc(desc.slice(0, 80)) + (desc.length > 80 ? '…' : '') + '</span>'
-        : '';
+      const descSnippet = desc ? '<div class="mm-desc">' + esc(desc) + '</div>' : '';
+      // Icon: official family logo when we've resolved it, else author avatar,
+      // else monogram tile. Cached resolutions render instantly on re-render.
+      const fam = familyKey(m.id);
+      const iconOrg = mmOrgCache[fam];
+      const icon = modelIcon(m.id, iconOrg || m.author);
       return '<div class="mm-item ' + (m.id === mmSelected ? 'active' : '') + '" data-id="' + m.id + '">' +
-        '<div style="display:flex;align-items:center;gap:8px">' +
-          '<img src="' + esc(avatar) + '" style="width:24px;height:24px;border-radius:50%;flex-shrink:0" onerror="this.style.display=\'none\'">' +
-          '<div style="overflow:hidden">' +
-            '<div class="mm-name">' + m.id.split('/').pop() + ' ' + (m.gated ? '<span title="License required">🔒</span>' : '') + ' ' + (installed ? '<span class="mm-installed">✓</span>' : '') + sizeTag + '</div>' +
-            '<div class="mm-sub">' + m.author + ' · ⬇ ' + (m.downloads || 0).toLocaleString() + descSnippet + '</div>' +
+        '<div style="display:flex;align-items:center;gap:10px">' +
+          icon +
+          '<div style="overflow:hidden;flex:1;min-width:0">' +
+            '<div class="mm-name">' + esc(cleanModelName(m.id)) + ' ' + (m.gated ? '<span title="License required">🔒</span>' : '') + ' ' + (installed ? '<span class="mm-installed">✓</span>' : '') + sizeTag + '</div>' +
+            '<div class="mm-sub">' + esc(m.author) + ' · ⬇ ' + (m.downloads || 0).toLocaleString() + '</div>' +
+            descSnippet +
           '</div>' +
         '</div>' +
       '</div>';
@@ -2382,6 +2790,33 @@ import { createLiveResponseTracker } from "/live-tts.js";
       if (token !== mmSelectToken) return;
       mmBody.innerHTML = '<p style="color:var(--err)">' + err.message + '</p>';
     }
+  }
+
+  // Simple markdown renderer for README (LM Studio style)
+  function renderMarkdown(md) {
+    if (!md) return '';
+    let html = esc(md);
+    // Headers
+    html = html.replace(/^### (.+)$/gm, '<h4>$1</h4>');
+    html = html.replace(/^## (.+)$/gm, '<h3>$1</h3>');
+    html = html.replace(/^# (.+)$/gm, '<h2>$1</h2>');
+    // Bold and italic
+    html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+    html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
+    // Code blocks
+    html = html.replace(/```([\s\S]*?)```/g, '<pre><code>$1</code></pre>');
+    html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
+    // Links
+    html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    // Lists
+    html = html.replace(/^[\*\-] (.+)$/gm, '<li>$1</li>');
+    html = html.replace(/(<li>.*<\/li>)/s, '<ul>$1</ul>');
+    // Paragraphs (double newline)
+    html = html.replace(/\n\n+/g, '</p><p>');
+    html = '<p>' + html + '</p>';
+    // Clean up empty paragraphs
+    html = html.replace(/<p>\s*<\/p>/g, '');
+    return html;
   }
 
   function renderDetails(d) {
@@ -2426,6 +2861,13 @@ import { createLiveResponseTracker } from "/live-tts.js";
                 '<button class="download-btn" style="padding:5px 12px;font-size:12px;flex-shrink:0" data-model="' + esc(d.id) + '" data-file="' + esc(f.file) + '">' + (f.size ? esc(f.size) : 'Get') + '</button>' +
               '</div>'
             ).join('') +
+          '</div>' +
+        '</details>' : '') +
+      (d.readme ?
+        '<details style="margin-top:14px">' +
+          '<summary style="cursor:pointer;color:var(--model);font-size:13px;font-weight:600">📄 README</summary>' +
+          '<div class="mm-readme" style="margin-top:8px;padding:12px;background:var(--panel2);border-radius:8px;font-size:13px;line-height:1.6;max-height:400px;overflow-y:auto">' +
+            renderMarkdown(d.readme) +
           '</div>' +
         '</details>' : '');
   }

@@ -8,16 +8,20 @@ import { randomUUID } from 'node:crypto';
 // Cap the number of archived sessions so sessions.json cannot grow without bound.
 // Least-recently-used sessions are removed automatically when the limit is reached.
 // Users can still delete individual sessions from the UI.
-const MAX_SESSIONS = 20;
+const MAX_SESSIONS = 30;
 // Prevent a single session's sessions.json entry from growing infinitely during
 // very long chats. We keep the most recent messages per session (see saveActive).
 const MAX_SESSION_MESSAGES = 500;
 // Byte budget for a single session's saved messages. The count cap alone allows one
 // session to hold ~24 MB (500 × up-to-48 KB tool results), and saveActive rewrites the
 // WHOLE file synchronously every turn — at that size the event loop blocks for seconds,
-// which is a real "ismini froze" source on heavy multi-file audits. 2 MB keeps ~40 full-size
-// tool results, far more than the rolling context window can use anyway.
-const MAX_SESSION_BYTES = 2 * 1024 * 1024;
+// which is a real "ismini froze" source on heavy multi-file audits. 8 MB (raised from
+// 2 MB on 2026-12-03) keeps hundreds of full-size tool results while still bounding
+// the rewrite cost — and it stops VISION sessions from trimming their own head: an
+// attached photo is ~1-4 MB of base64 alone, so a single photo used to eat the whole
+// 2 MB budget and the early turns (greeting, name, family facts) were silently cut
+// from the archive, which made recall say "we never talked about that".
+const MAX_SESSION_BYTES = 8 * 1024 * 1024;
 
 export class SessionStore {
   constructor(dir) {

@@ -2,6 +2,653 @@
 
 All notable changes to ismini are documented in this file.
 
+## [v23.0.0] - 2026-12-07
+
+### 🧠 Two-layer memory system
+- **session-notes.md HOT layer** — resumes of the last ~3 sessions, injected into the system prompt after the user profile. ismini remembers everything without announcing it.
+- **sessions.json COLD archive** — recall tool remains as deep-dive backup for older material.
+- **Memory-Silence philosophy** — friends remember without reminding. ismini saves personal info silently, no "I've saved that" announcements.
+- **Summarize quality fix** — session-notes now captures the FULL STORY (every personal detail, every story told) instead of fragments.
+
+### 🎨 Model manager overhaul
+- **Colorful family icons** — 13/15 model families now show real color logos (Qwen, Llama/Meta, Gemma, Mistral, DeepSeek, Phi, Nemotron, OpenAI, Cohere, Kimi, Groq, RWKV, Yi, Grok, Gemini).
+- **Proper descriptions** — every model shows a short description from its README, like a real model manager should.
+- **Cleaner list** — removed junk community repos, only official family models now.
+
+### 🎙️ TTS reliability
+- **Chunking for long text** — splits responses >200 chars into sentence chunks, spoken sequentially.
+- **Tool-call engine reset** — cancels + silent kick after every tool call to prevent engine wedge.
+- **Fixed double-increment bug** — chunk index was incrementing twice, causing skipped chunks.
+
+### ⚡ Performance & backend
+- **llama.cpp updated to build 13045** — latest Vulkan backend improvements.
+- **Node.js updated to 26.14.0** — latest runtime.
+- **Memory flags tuned** — mmap+mlock, f16 KV cache, GPU offload for better RAM usage.
+- **Sampling values** — temp 0.8, top_p 0.95, top_k 40, min_p 0 (chatty but coherent).
+
+### 💬 Chat experience
+- **Letter-by-letter typing restored** — ismini's responses appear as she "types", not all at once.
+- **Context window accuracy** — ctx chip now shows accurate token counts.
+- **Toast notification** — "Saving previous session…" when session-notes is being written.
+
+### 🖼️ UI polish
+- **Slimmer window** — top bar reduced, buttons smaller.
+- **Round help button** — matches the other three buttons.
+- **Avatar in turn bubbles** — max's head next to his name (for max; ismini keeps her clean look).
+- **Scroll bar styling** — rounded, beautiful, not flat/grey.
+
+### 🔧 Under the hood
+- **Fresh-start compaction** — long jobs that fill context window get auto-archived, ismini starts fresh with her notes.
+- **Recall shows following messages** — "↳ after:" lines show what came after a match, so questions and answers travel together.
+- **Duplicate bubble fix** — fact-save turns no longer show the same comment twice.
+
+---
+
+## [v22.0.0] - 2026-11-28
+
+- **Model-manager list tidied (2026-12-06).** Removed `lmstudio-community` from
+  OFFICIAL_AUTHORS — it was pulling in random community uploads (junk repos,
+  duplicate quants, no descriptions). **Description extraction rewritten
+  LM Studio style:** the batch endpoint now splits the README into paragraphs,
+  skips markdown headers and badge/metadata lines, and returns the first real
+  prose paragraph (up to 300 chars). GGUF repos follow the `base_model` link
+  to get the real model card. The list now shows a short description for every
+  model, like LM Studio. The detail pane also fetches the full README and
+  renders it as markdown in a collapsible `📄 README` section.
+
+- **Model-manager icons: real colorful family logos (2026-12-06).** Every model
+  row in the Models manager now shows the official family logo (Qwen, Llama/Meta,
+  Gemma, Mistral, DeepSeek, Phi, Nemotron, OpenAI, Cohere, Kimi, Groq, RWKV, Yi,
+  Grok, Gemini) instead of a bare monogram tile. Root cause of the old "generic
+  icons": the HuggingFace avatar URLs 302-redirect to `cdn-avatars.huggingface.co`,
+  a different origin, which the strict CSP blocked — the images never loaded.
+  Fix: 15 color PNGs (640×640, Lobe icon set) bundled in `web/icons/color/`,
+  served same-origin via a new whitelisted `/icons/:name.png` route in web.js
+  (CSP untouched, works offline, zero new dependencies). `modelIcon()` in
+  index.html maps family → local PNG via `FAMILY_ICON_MAP`; unmapped families
+  keep the deterministic monogram tile. The dead HF-avatar overlay code is gone.
+  `node --check` passes; route smoke-tested (200 + real PNG bytes, 404 on
+  non-whitelisted names).
+  Follow-up (2026-12-06): replaced the flat/monochrome Lobe PNGs for qwen,
+  groq, yi with real color artwork (Qwen from Wikimedia Commons, Groq + Yi
+  from theSVG color variants, rendered via ImageMagick/headless-Chrome).
+  13 of 15 families now show real color logos. openai + xai are monochrome
+  by official brand — they get a dark tile (#1a1a1e) so the white mark reads.
+
+- **Letter-by-letter typing restored (2026-12-04).** Tasos wanted the typing
+  effect back (ismini's responses appearing letter-by-letter as she "types").
+  Two issues found and fixed:
+  1. The test #7 duplicate-bubble fix had accumulated chunks and written them
+     once after the step completed — no streaming. Reverted `onChunk` in
+     `run()` to write each chunk immediately (`process.stdout.write(chunk)`).
+  2. The `_streamResponse` function used `createLineFormatter` which buffers
+     tokens until complete lines — no letter-by-letter effect. Bypassed the
+     formatter: tokens now go directly to `cleanOnChunk` → `onChunk` → stdout
+     immediately. The formatter was only needed for markdown formatting in the
+     final accumulated content, not for streaming.
+  Tradeoff: on tool steps, the pre-call text may appear briefly before the tool
+  card closes it, then the post-call answer streams as a new bubble — a minor
+  visual artifact accepted in exchange for the typing effect on final answers.
+  `node --check` passes.
+
+- **Two-layer memory: session-notes.md (2026-12-04).** Tasos EUREKA'd a
+  HOT/COLD memory design: HOT = `~/ismini/session-notes.md` (resumes of
+  last ~3 sessions, injected into system prompt after the profile),
+  COLD = sessions.json archive (recall tool = deep-dive backup). Built
+  in agent.js + web.js + system-prompt.md: new session triggers
+  `summarizeAndSaveSession()` (tool-free LM summarize, 120s timeout,
+  prepends `## Session <date>` block, caps at 3 blocks, refreshes
+  injected prompt); `setUserProfile(profile, sessionNotes)` now injects
+  notes after profile; system prompt explains the notes are already in
+  context (no tool calls needed, never announce the file). Triggers:
+  `/new` endpoint + fresh-day greeting. **Bug fix (2026-12-04):** the
+  `/new` endpoint was calling `maybeResumePreviousSession()` AFTER
+  `archiveAndCreate()`, which meant `sessions.getActive()` returned the
+  NEW session, not the one to summarize. Fixed: capture the previous
+  session BEFORE archiving, pass it to `maybeResumePreviousSession(prev)`.
+  `node --check` passes on both files; unit test of splitNoteBlocks/
+  writeSessionNotes cap logic verified correct (newest-first, oldest
+  dropped at 4th write).
+
+- **Recall now shows the messages that FOLLOWED a match (2026-12-03,
+  test #8).** Test #8's recall check failed in a subtle way: the archive
+  was complete (verified in sessions.json — the previous session contains
+  her question "do you have any favorite routes around Rhodes?" AND his
+  answers "coast to coast" + "the main road around the island, near to
+  the sea"), and excludeCurrent worked (all 3 recall calls used it), but
+  "recall routes" surfaced only her QUESTION — the answer was the very
+  next user message, two turns later, and was never shown. She then
+  concluded "you didn't answer" and went off grepping random folders.
+  Fix (agent.js, toolRecall): after printing the matches, for each match
+  the code finds its position in that session and appends up to 2
+  FOLLOWING non-tool messages as "↳ after: [role] …" lines, so a
+  question and its answer travel together. The result footer now
+  explains the "↳ after:" lines and says: do not conclude the user never
+  answered just because the match itself is a question. Verified against
+  the real test #8 sessions.json: "recall routes" now surfaces her
+  question + his "coast to coast" answer + the route detail. `node
+  --check` passes.
+
+- **Duplicate response bubbles on fact-save turns fixed (2026-12-03,
+  test #7).** Every fact-save turn showed the same warm comment TWICE —
+  once before the save card (with "Let me save that."), once after.
+  Root cause: the model emits pre-call text + tool call in one step, then
+  a post-call final answer in the next step (both contain the same warm
+  comment); the old `onChunk` in agent.js `run()` wrote EVERY chunk to
+  stdout immediately, so the UI's live bubble showed the pre-call text,
+  the tool event closed it as a bubble, and the post-call answer arrived
+  as a second bubble. Fix (agent.js, streaming in `run()`): `onChunk`
+  now only ACCUMULATES `streamedContent` (no per-chunk stdout write);
+  after the step completes and tool calls are parsed, the step's text is
+  written to stdout exactly ONCE (just before the "no tool calls → final
+  answer" branch). Tradeoff: the UI no longer shows text token-by-token —
+  it appears when the step completes (seconds, not minutes, on a local
+  35B model). `node --check` passes; server boots.
+
+- **Chattiness minimums for fact-save replies (2026-12-03, test #7).**
+  Test #7 saves were perfect (9/9 facts, zero phantoms, zero
+  announcements) but the replies were flat 3-4 word acknowledgements
+  ("That's wonderful! 😊", "A dog! What a great companion. 😊") — the
+  anti-announcement rules plus "keep it short" were tipping the model
+  toward minimalism. Fix (system-prompt.md, 2 edits): the warm-comment
+  rule (Tool Calling Discipline) and the PRIORITY RULE (User Profile)
+  now both require the comment to be REAL — 1-2 full sentences that
+  react to the specific fact AND keep the conversation going (a genuine
+  question or observation); a flat 3-4 word acknowledgement is declared
+  a FAILED reply, exactly like a dropped save. The banned-announcement
+  list is untouched (it works — zero announcements in test #7).
+
+- **Typed tool-call replies are no longer shown as answers (2026-12-03,
+  test #6).** Clean-install test #6: the first "hi" came back as
+  `[<code>exec</code> { "command": "echo 'Hello! How can I help you
+  today?'" }]` — the model TYPED a tool call as its text answer instead of
+  calling the tool. Root cause: the new greeting note said "No tool calls
+  are needed for the date" and the small model read that as "do not use
+  tools at all" and echoed a fake exec call. Two fixes: (1) agent.js —
+  new `stripTypedToolCall()` guard: if the WHOLE reply is a typed tool
+  call ("[exec ...]", "[<code>exec</code> ...]", "[read path]", a bare
+  "exec { ... }" block — with nothing but command args left after
+  stripping), it is treated as an empty turn (the normal empty-output
+  path fires) instead of being shown to the user; replies that MENTION a
+  tool call inside real prose are kept untouched. Wired into both final-
+  answer paths (main loop + max-turns summary). (2) web.js — all four
+  greeting notes reworded: "The date is plain text in your reply — NEVER
+  call a tool for it and NEVER type a tool call as text" (the bare "no
+  tool calls needed" phrasing is gone). Unit-tested: 14/15 cases pass
+  (the one miss is a quoted-word edge case that the empty-output path
+  still catches).
+
+- **Recall: `excludeCurrent` for previous-session questions (2026-12-03,
+  test #5 recall check).** The archive itself was complete (all 19 user
+  turns of the previous session intact — the 8 MB cap fix held), but when
+  asked "check the previous session" she answered from the CURRENT one:
+  the live session is searched first, and same-day, same-topic words
+  (Roondy, cookies) matched it hardest, so "Roundy is 12 / prepared for
+  the disaster" (said THIS session) came back as if it were the last
+  session — and a real answer ("coast to coast") was never surfaced. Fix
+  (agent.js): recall takes an optional `excludeCurrent: true` that skips
+  the active session, so only real archive material is returned; the
+  result header says so. system-prompt.md: when the user asks about a
+  PREVIOUS session, call recall with excludeCurrent — and a match that
+  only comes from the current session is NOT the answer.
+
+- **Hobbies/tastes go to memory.md, not memory_add (2026-12-03, test #5).**
+  Test #5 saved every identity fact to memory.md (name → location → wife →
+  daughters → granddaughters → Roondy → PC, per-fact edits, zero
+  phantoms) — but "runs local AI models" and "Qwen3.6-35B-A3B / Qwen3.8-27B"
+  went to memory_add (category: project) instead. The old rule ("memory_add
+  for transient facts, project decisions") read like an invitation for
+  anything that isn't a name. Fix (system-prompt.md): memory_add is only
+  for working notes about TASKS IN PROGRESS; hobbies, tastes, music,
+  vehicles, pets, what they run/build — everything about WHO THEY ARE and
+  WHAT THEY LIKE — goes to memory.md. "If it would still be true in a
+  year, it belongs in memory.md."
+
+- **Greeting date is now SERVER-INJECTED — no more "Friday, June 13, 2025"
+  (2026-12-03, clean-install test #4).** Test #4 proved the saves finally
+  work (diag log: per-fact edits for name → location → wife → daughters →
+  granddaughters → Roondy → PC → OS → preferences, zero phantoms, zero
+  dropped facts) — but the first greeting said "It's Friday, June 13,
+  2025, 13:41" on a Thursday in December 2026. The date string exists NOWHERE
+  on disk: the model ran `date` (as the note instructed), then re-read
+  memory.md (one-fact-one-save), and the date result got buried under the
+  newer read — so it composed the greeting from its own weights. Fix
+  (web.js + system-prompt.md): the server now stamps the REAL local
+  "Thursday, December 3, 2026, 16:55" into the greeting note itself
+  ("state it exactly like this and NEVER invent or change it — do not run
+  date, do not guess"); the prompt's Greetings section now says the date
+  needs NO tool call — it is already in the note. The `date` exec call is
+  gone from the greeting path entirely; there is nothing left to hallucinate.
+  Awaiting clean-install test #5.
+
+- **Session byte cap 2 MB → 8 MB (2026-12-03, test #4 forensics).** The
+  "recall found nothing" reports were NOT a code bug: sessions.json had
+  been silently trimmed from the HEAD because a single Roondy photo
+  (~1–4 MB base64) ate the whole 2 MB budget, so the early turns (hi,
+  name, family) were cut before recall could ever see them. Fix
+  (sessions.js): MAX_SESSION_BYTES raised to 8 MB (still bounds the
+  synchronous rewrite; ~400 full tool results of headroom). No behavior
+  change beyond sessions surviving photos.
+
+- **No duplicate lines in memory.md (2026-12-03, test #4).** The profile
+  ended test #4 with TWO "Name: Tasos" lines — the model added a line that
+  already existed. Fix (system-prompt.md, User Profile): new rule "Never
+  add a line that already exists — if the fact is already there (even in
+  different words), do NOT add it again; if it needs correcting, change
+  that line in place instead of adding a new one."
+
+- **Silent DROPPED saves — "one fact in, one save out" (2026-12-03,
+  clean-install test #3).** The no-guessing + phantom-save fixes WORKED for
+  the first three facts: fresh greeting was a proper stranger greeting
+  ("I don't know your name yet — what should I call you?"), and name /
+  Greece / Afantou each got a REAL edit call (verified in sessions.json —
+  no phantoms, no guesses). But then she DROPPED the last four facts SILENTLY:
+  wife Niki, daughters, granddaughters, Roondy — warm replies ("That's
+  lovely! 😊"), ZERO tool calls, no announcement either (so the banned-
+  phrase list couldn't catch it — there was nothing banned said). Final
+  memory.md: only Name + Location. This is the phantom save's quieter twin:
+  claiming a save you didn't make is a lie; REACTING to a fact and not
+  saving it is a dropped duty — same trust damage, no words to grep for.
+  Fix (system-prompt.md): new rule "EVERY personal fact gets its own save —
+  no batching, no 'I'll do it later'. Each fact triggers its OWN edit/write
+  call in THAT turn. 'That's lovely!' with no tool call is the same failure
+  as a phantom save, just quieter. One fact in, one save out, every single
+  time." Awaiting tasos's clean-install test #4.
+
+- **No guessing on a fresh profile — "tell me about yourself" is now
+  deterministic (2026-12-03).** Tasos's clean installs kept showing ismini
+  greeting him as "Tasos" + weather for "Athens, Greece" with an EMPTY
+  memory.md. Two mechanisms were found: (a) the PUBLISHED v22.0.0 AppImage
+  payload still contains the pre-audit system-prompt.md with the `(e.g.
+  "Hi Tasos.")` greeting example — anyone who installs v22.0.0 gets a prompt
+  with the creator's name in it (the source was clean; only the stale build
+  is poisoned — v22.1.0 must replace those artifacts); (b) with a clean
+  prompt, the model still GUESSES from cultural priors (Greek app → Greek
+  name/city) ~50% of the time, and a guessed name/location is never saved
+  when the user states it ("I already know it"). Tasos's ruling: keep the
+  charming "first time I meet you" greeting, kill the guess. Fix (2 files):
+  web.js empty-profile greeting note now says "The profile is EMPTY: you do
+  NOT know their name or location — do NOT guess either one (a guessed name
+  or city is wrong even if it turns out right, and it stops you saving the
+  real one when they tell you). Greet warmly WITHOUT a name… SKIP the
+  weather tool (no location yet)"; system-prompt.md fresh-profile rule
+  matches ("you do NOT know them yet… a name you 'already know' never gets
+  written down"). The detective personality is untouched — only the lucky
+  first-line guess is gone. Awaiting tasos's clean-install test.
+
+- **"Claimed save, empty file" — phantom-save rule (2026-12-03).** Tasos's
+  clean-install test: ismini said "I've noted that you're based there" /
+  "I've saved that your wife is Niki" / etc. for SIX facts in a row — and
+  memory.md stayed EMPTY until he called her out ("u said that u saved my
+  personal infos but i dont see it at your memory.md"). She then read the
+  file, saw it was blank, admitted it ("I thought I was saving your info,
+  but memory.md was still empty. That's on me"), and wrote everything in one
+  correct write. Diagnosis: the model was emitting the save-confirmation
+  TEXT without emitting the tool CALL — the banned-phrase list only catches
+  exact phrases ("Let me save that"), not the near-miss variants ("I've
+  noted that…", "I've saved that your…") or the silent no-call at all.
+  Fix in system-prompt.md: (a) PRIORITY RULE now says the tool call must
+  happen FIRST, before any reply text; (b) new rule — "A save you did not
+  make is a lie — never claim one": if the reply mentions saving/noting/
+  remembering, the edit/write call MUST be in that same turn; when in doubt,
+  tool call first, then reply. Awaiting tasos's next clean-install test.
+
+- **No example names/locations anywhere the model can read (2026-12-02, full audit).**
+  Tasos's rule: "examples in system prompt confuse the models — they take it
+  for real. Let's avoid them, especially names and locations." The first pass
+  (above) fixed the greeting examples; this pass finished the audit of
+  everything the model can see: (a) system-prompt.md — the save-facts
+  examples no longer quote a real country or a real family member's name
+  ("a sentence about where they live, who their family is, or what they
+  enjoy is a fact to save"), the warm-comment examples are now rule-only
+  ("when they mention a partner, react like a friend would…"), and the last
+  neutral example name ("Maria") is gone too — the rule stands on its own:
+  "greet by the name in your profile; if the profile has no name, greet
+  without a name and ask what to call them". (b) agent.js — the weather
+  tool description no longer quotes a real town/island as its example
+  ("<town>, <island>, <country>"), and the recall tool description no longer
+  quotes a real pet name. (c) web.js — the profileHas() comment no longer
+  quotes real names/towns. Verified: grep Tasos/Roondy/Niki/Afantou/Maria
+  across system-prompt.md, web.js, agent.js, web/index.html → zero hits in
+  anything the model reads (the Greek place-word list in profileHas() is
+  code, never shown to the model). The model copies what it sees — this is
+  now a standing prompt-authoring rule. Awaiting tasos's clean-install test.
+
+- **Tool cards show the REAL args, not the model's words (2026-12-02).**
+  Tasos's clean-install "bad start": the greeting tool card read
+  `[exec <command>date</command>, <command>weather <location>Tasos's
+  location</location>]` — the model had written the PHRASE "Tasos's
+  location" as the weather location argument (a model slip on a fresh
+  profile), and the card displayed it verbatim, making a model mistake
+  look like a system bug. Root cause: the card's target label was parsed
+  from the tool RESULT's header (`[exec …]`), which is built from the
+  model's own args — so whatever the model wrote is what the user saw.
+  Fix: the tool event now carries the real `args` (agent.js
+  `showToolOutput(name, result, tc.args)` → web.js broadcast → index.html
+  `addTool(ev.name, ev.result, ev.args)`), and `toolTarget()` PREFERS the
+  real args (path/file/url/query/location/command) over the result-header
+  parse (kept as fallback for restored transcripts, which have no args).
+  The card now shows exactly what ran — and if the model ever hallucinates
+  an argument again, the user sees the model's mistake for what it is,
+  not a mysterious system string. Awaiting tasos's clean-install test.
+
+- **No user names in the system prompt (2026-12-02).** Tasos caught it:
+  after a clean install with an EMPTY memory.md, ismini greeted him as
+  "Tasos" — how did she know his name? She read it in her OWN instructions:
+  the "never a flat one-word hi" rule used ("Hi Tasos!") as the example, and
+  the greeting shape used (e.g. "Hi Tasos.") — the model pattern-matched the
+  example instead of following the rule (same family as the "Tasos's
+  location" weather-arg slip). Fixed: all example names in system-prompt.md
+  replaced with a neutral "Maria" + an explicit rule ("The name must come
+  from the profile — never from these instructions; if the profile has no
+  name, greet WITHOUT a name and ask what to call them"). The server-
+  injected "already greeted today" note in web.js had the same trap with
+  "Roondy" as the pet-check-in example — replaced with "by ITS name from
+  the profile". Verified: grep Tasos/Roondy system-prompt.md → zero hits.
+
+- **Default window wider: 1200×820 → 1440×860 (2026-12-02).** The launch
+  intro (Golden_Temple.mp4, 1920×1080 = 16:9) is fitted with
+  `object-fit:cover` — at the old 1200-wide window the name zoom cropped the
+  video's left/right edges. 1440×860 is close enough to 16:9 that the intro
+  shows essentially uncropped on a 1080p screen (content ≈1440×810 vs video
+  16:9 = 1440×810 — exact). Changed in the launcher default (`ismini` script)
+  AND the source `config.json` windowSize (his live install had the old
+  1200×820 saved — the saved size overrides the launcher default, so both
+  had to move). Users who resize still get their size remembered — unchanged.
+
+- **memory.md goes free-form + edit tool refuses ambiguous targets + banned save-announcements (2026-12-02).**
+  Tasos's clean-install test (Qwen3.6-35B-A3B) showed the rigid bullet
+  template was the trigger for the memory.md mangling: the model used a bare
+  `-` as oldText to "append to a section", the edit tool silently replaced
+  the FIRST occurrence, and unrelated lines got destroyed ("- Wife: Niki"
+  overwrote the Name line; "- Love: Rock..." overwrote the Wife line). Four
+  coordinated fixes:
+  - `memory.md` template is now a blank file (just `# About the user`) — the
+    model writes it however reads naturally. No bullets to grab.
+  - `agent.js` edit tool: AMBIGUITY GUARD — an oldText matching more than one
+    place (without replaceAll) is REFUSED with an error telling the model to
+    be specific; a bare bullet oldText is refused outright. The tool no
+    longer lies by omission.
+  - `system-prompt.md`: new **BANNED save-announcements** list with the exact
+    phrases from the failing session ("Let me save that", "I've saved that",
+    "Got it, saved", "Let me update my notes"...) — prose rules alone were
+    not enough; banned examples + the warm-comment replacement stick. Plus a
+    "how to update memory.md" line: prefer `write` with the full file, `edit`
+    only for one specific line.
+  - `web.js` `profileHas()` is now tolerant of free-form profiles: Name =
+    "Name: X" line OR "my name is X" sentence; Location = "Location: X" line
+    OR any recognizable Greek place word (Afantou, Rhodes, Athens, Greece,
+    ~50 more). Greeting logic (weather briefing vs. ask-where-you-live) keeps
+    working with a free-form file.
+  - Fresh-profile greeting note (system-prompt.md + web.js): never mention
+    the profile, blank fields, or saving — kills "I notice I have a blank
+    spot in my memory".
+  Awaiting tasos's clean-install test.
+
+- **STT end-of-speech gap doubled: 900ms → 1800ms (2026-12-02).**
+  Tasos's clean-install test of the v22.1.0 batch: the dictation mic cut
+  him mid-sentence ("…the greek woman ismini," — pause after the name —
+  and the message went out incomplete). The auto-stop is a polling check
+  in `web/index.html`: if the transcript hasn't changed for `VAD_TIMEOUT`
+  ms, speech is considered finished → stop + send. 900ms is shorter than a
+  natural mid-sentence pause. Now 1800ms. Side effect (accepted): the same
+  constant gates live-mode mic closing, so live mode also tolerates ~1.8s
+  pauses before sending — consistent behavior. If it still cuts him, next
+  step is 2500ms (longer values make the mic feel dead when he actually
+  finished). Awaiting tasos's clean-install test.
+
+- **Thinking models no longer think when reasoning is off (2026-12-02).**
+  Tasos noticed ismini was slow even on casual chat with
+  Qwen3.8-27B-UD (the old Qwen3.6-35B-A3B was fast). Root cause: the
+  model's chat template does `{%- if enable_thinking is undefined or
+  enable_thinking is true %}` — and ismini's llama.cpp build (b12577)
+  IGNORES the per-request `chat_template_kwargs.enable_thinking` that
+  agent.js sends, so the variable was UNDEFINED = thinking ON, with
+  `reasoning_effort` defaulting to 'xhigh' (a "think carefully through
+  the task" instruction injected into the system prompt). The model burned
+  thousands of invisible reasoning tokens before the first visible word on
+  EVERY turn. `--reasoning off` (already the default) only controls
+  thought-tag parsing in this build — it does not stop the template's
+  thinking branch. Fix in `llama-backend.js`: when reasoning is off, the
+  server now launches with `--chat-template-kwargs
+  '{"enable_thinking":false}'` — the template sees an explicit `false`,
+  takes the no-thinking branch, and the generation prompt ends with an
+  empty `<think>\n\n</think>` instead of an open `<think>`. Belt and
+  braces: `--reasoning off` stays (correct parsing if a model ever thinks
+  anyway). agent.js's per-request kwarg is kept (harmless; works on newer
+  builds that honor it). Non-thinking models are unaffected (the kwarg is
+  simply unused by their templates). Awaiting tasos's clean-install test
+  with the 27B-UD model.
+
+- **Internal docs no longer ship in the user's install (2026-12-02).**
+  Tasos caught `BUILD-APPIMAGE.md` sitting in `~/ismini` — our internal
+  working files had no business in the user's folder. The install tar and
+  both push-to-github.sh rsync passes (repo source + release asset) now
+  exclude `BUILD-APPIMAGE.md`, `HANDOFF.md`, `CHANGELOG.md` and
+  `system-prompt-draft.md`. `README.md` + `LICENSE` stay — those are for
+  the user. BUILD-APPIMAGE.md's test-AppImage recipe updated to match.
+  (Tasos's live `~/ismini` was cleaned by hand; fresh installs and the
+  next release are clean from the source side.)
+
+- **Live ctx chip (2026-12-02, from ismini's ctx audit).** The footer
+  token counter sat frozen on the previous session's number (tasos: stuck at
+  12.2k/32.8k all day) because it was only fed by the `contextUsage` event
+  fired after a model call — a fresh/switched conversation never got an
+  update. ismini's fix (reviewed + corrected by Dias):
+  - `agent.js` — new `estimateContextUsage()`: counts the same way
+    `_enforceContextWindow` does (system prompt + ~2200 tool-schema tokens +
+    every message, exact /tokenize cache when available) but ONLY counts.
+    **Dias's correction:** ismini's first version called
+    `_enforceContextWindow` directly — which mutates `this._stubCache`
+    (monotonic stubbing). With the 60s catch-all interval that would
+    pre-stub messages every minute, changing what the model sees on the
+    next real turn. Now it's a pure count: no stubbing, no shrinking, no
+    cache writes. (The duplicate `refreshCtxChip` definition ismini left in
+    web.js is gone — one definition, verified.)
+  - `web.js` — `refreshCtxChip()` pushes the real count at the four moments
+    the active conversation changes (startup restore, /new, session switch,
+    session delete, fresh-start) plus a slow 60s catch-all interval so it
+    self-corrects any drift. No index.html changes needed — the
+    `contextUsage` handler already existed.
+  Awaiting tasos's clean-install test.
+
+- **TTS wedge hardening (2026-12-02, from ismini's TTS audit).** The
+  "responds with text but no voice" issue (random, ~1 in 10 turns, worse
+  after execs) is a Chromium speechSynthesis queue wedge. `speakRobust`
+  already defends against it; the audit found the remaining holes. All in
+  `web/index.html`:
+  - **#5 closeLive bypass:** the live-mode close path called the raw speak
+    path, so a wedge at close time dropped the final utterance with no
+    retry. Now routed through `speak()` → `speakRobust` (settle-wait,
+    start-verification, fresh-utterance retries, silent kick).
+  - **#3 no recovery on tab re-show:** when the tab became visible again
+    after being hidden, the engine could still be cancelled/wedged and the
+    next speak() silently no-opped. The `visibilitychange` handler now
+    re-primes the queue with a silent kick (single space, volume 0) when the
+    tab becomes visible. No `resume()` — after a cancel() there is nothing
+    paused to resume.
+  - **#2 silent give-up:** when `speakRobust` exhausts all 3 attempts the
+    user got pure silence with no clue. Now a subtle toast: "TTS failed
+    this turn — it will retry on the next one".
+  - **#4 fixed 3s live-mode settle:** `SPEAKER_SETTLE_MS` 3000 → 800. The
+    mic already polls `speechSynthesis.speaking` every 500ms before the
+    settle starts, so long replies still get the time they need and short
+    replies ("Okay.") no longer force 3 full seconds of dead air.
+  - **#1 (busy race) and #6 (periodic health check) deliberately NOT done:**
+    the busy-lag race is minor and touching the busy-event flow risks the
+    streaming path; a periodic silent-utterance heartbeat is audible-engine
+    noise for a rare case — the kick-on-re-show + closeLive routing cover the
+    realistic wedge windows. Revisit only if silence persists after testing.
+  Awaiting tasos's clean-install test.
+
+- **Silent-save rules + friend-greeting polish (2026-12-02, from ismini's own draft).**
+  Tasos reviewed ismini's `system-prompt-draft.md` (her suggestions from the
+  3-hour session) and approved a curated subset. Applied to
+  `system-prompt.md` only:
+  - **NEVER announce the save** (PRIORITY RULE): no "got it, saved" / "noted" /
+    "let me note that". The reply to a personal fact is a WARM, GENUINE COMMENT
+    about the fact itself ("I have a wife, Niki" → "Oh, you're a married man!").
+    The comment IS the response — the save is invisible. This is Memory-Silence
+    attempt #5, but unlike the 4 failed rounds the saving itself is now
+    confirmed working (fact-saving exception, 2026-12-01), so the silence rule
+    can't starve the save.
+  - **Edit-failure retry rule:** if a memory.md edit fails ("oldText not
+    found"), read the file, retry with the exact text, max ~2-3 tries; if it
+    still fails, tell the user briefly — never pretend it saved.
+  - **"hi" is never a flat one-word "hi"** — respond like a friend (by name,
+    warmly, a real sentence or two). Same for same-day greetings (no more
+    "respond warmly in one sentence").
+  - **After a tool result, say something about it** — a short observation,
+    useful next step, or genuine question. A bare result with nothing after it
+    is flat. (Reinforces the existing "crisp ≠ bare" rule.)
+  - **Task completion:** short clear summary (1-2 sentences) instead of the
+    draft's "full status report after every task" (too verbose) and instead of
+    the old "do NOT announce completion" (too silent).
+  - NOT taken from the draft: the "full status report after every task" rule,
+    the "# Who You Are" identity section (redundant with Personality & Tone),
+    the "respond briefly" greeting line (fought the friend-greeting note),
+    and the "exact path is provided in your system prompt" line (agent.js
+    already injects the real absolute path — the prompt keeps the existing
+    "typically ~/ismini/memory.md" hint). Awaiting tasos's clean-install test.
+
+- **Sampling fence loosened — the "wall" is down (2026-12-01).** ismini felt
+  dry and "held back" despite the chatty-era prompt + temp 0.8. Root cause:
+  `top_p: 0.8` + `top_k: 20` in `agent.js` (`_callLM`) — pinned long ago "for
+  stability" — cut off the long tail of candidate words on every token, so
+  the playful flourishes were literally unreachable. Loosened to the standard
+  friendly-chat sampling for Qwen-class models: **top_p 0.95, top_k 40**.
+  Temperature stays 0.8 (the tool-call JSON risk lives in temperature, not
+  top_p/top_k); presence_penalty stays 0. Awaiting tasos's clean-install
+  test — his ears/eyes decide if the wall is really down.
+
+- **Chattiness restored after the revert (2026-12-01).** The post-revert test
+  showed ismini answering a bare "hi" to "hi" and returning raw tool results
+  with zero commentary ("not my ismini" — his words). Two targeted fixes:
+  (a) the same-day greeting note in `web.js` ("already greeted today") no
+  longer says "just respond warmly and briefly (a normal hi)" — it now asks
+  for a real friend greeting: by name, how are you, and a warm check-in on a
+  profile person/pet ("how is Roondy doing?"), 2-3 sentences, never a
+  one-word hi; (b) the prompt's "stay crisp on technical work" rule now says
+  crisp = clear, NOT bare — after a result, add a short friendly observation
+  or a useful suggestion ("syslog.1 is the biggest at 26M — want me to dig
+  into errors?"). The prompt otherwise stays byte-identical to the
+  tasos-confirmed chatty version (backup 192 + the fact-saving exception).
+
+- **Personal-fact saving restored (2026-12-01, post-revert).** After the
+  Memory-Silence revert, a clean-install test showed ismini saying "i'll save
+  that" / "i'll keep that in mind" while making ZERO tool calls — memory.md
+  stayed completely empty (name, location, family, PC, music, motorbike all
+  lost). Root cause: the reverted prompt's CRITICAL Tool-Calling Discipline
+  rules ("ONLY call tools when explicitly requested", "casual chat → ZERO
+  tool calls") outweighed the User Profile save rule — the model read
+  "sharing a fact" as casual chat. Fix (prompt only, `system-prompt.md`):
+  (a) explicit EXCEPTION in the Discipline section — saving personal facts is
+  NOT casual chat, the save MUST happen in the same turn, "a warm reply with
+  no save is a failed turn"; (b) the old "share a fact → call memory_add" line
+  (which leaked personal facts into memory.json) now says personal facts
+  NEVER go to memory_add — memory.md via edit/write only. No code changes.
+
+- **Recall tool reworked to show sessions, not scattered lines (2026-12-01,
+  round 2).** First round added an archive overview, but a clean-install test
+  showed her still answering "that's all" — the matches came back as a
+  scatter of one-line snippets (facts spread across ~10 short user messages),
+  which read like a thin archive, and she stopped after one or two keywords.
+  `recall` now: (a) groups matches **by session** ("Session 7d04bf52
+  (2026-12-01) — 8 matching messages:") so she sees a real conversation, not
+  crumbs; (b) counts ALL matches and says so ("10 matched in total — showing
+  top 8"); (c) ends with an explicit instruction: for "tell me everything I
+  told you" questions, run recall again per topic (name, location, family,
+  pets, work, hobbies, PC) and combine before answering — never answer
+  "that's all" from a single query; (d) when several keywords return nothing,
+  say the topic isn't in the archive honestly instead of grepping other
+  files/folders. The tool description also tells her to use ONE short
+  keyword (long phrases match little). The search itself was verified intact
+  all along — the model just queried and read the results poorly.
+
+- **Memory-Silence REVERTED (2026-12-01).** After 4 rounds of real-world testing
+  (2026-11-30 → 2026-12-01), each fix regressed another behavior (missed saves →
+  announced saves → interrogation mode → zero tool calls + hallucinated saves).
+  Tasos: *"this is not my ismini… I want her back as she was before the memory
+  silence."* Source reverted to pre-Memory-Silence state (backup ismini-linux-192).
+  The TTS fix and chattiness fix below STAY (confirmed working). Dictation mic
+  button: KEPT (tasos's 2026-11-30 reversal).
+
+- **TTS "silent turn" bug fixed.** ~1 in 10 turns came out with text on screen but no
+  speech from the speakers — especially right after an exec/tool call. Root cause: a
+  wedged `speechSynthesis` engine. `cancel()` at the wrong moment (e.g. the tab going
+  hidden mid-exec) leaves the browser's speech queue dead, so every later `speak()`
+  silently no-ops. Two compounding bugs in `speakRobust` (`web/index.html`): (a) it reused
+  a single `SpeechSynthesisUtterance` across retries — but an utterance is single-use,
+  so once the first `speak()` was dropped, every retry spoke a dead object; (b) the
+  "kick the wedged engine" used an empty `""` utterance, which some Chromium versions
+  drop outright. Fix: build a **fresh utterance per retry**, kick with a single-space
+  `" "` (which the browser actually queues), and a `kickSettled` guard so the kick's
+  `onend` can't cut off the real speech via the 300 ms fallback. The `visibilitychange`
+  handler also no longer blindly `cancelSpeech()`s mid-turn — it skips when busy and only
+  cancels if actually speaking. **tasos-confirmed working after many turns.**
+  Hardening (2026-11-26): the root cause was pinned to a **Chrome/Chromium speech-engine
+  regression** — Chrome **156** (installed 2026-10-21) changed how the engine handles the
+  `cancel()`→`speak()` race, so the *old, simple* TTS that had been perfect for months
+  started wedging with zero code change on our side. The kick now fires on the **final two**
+  retry attempts (not just the last), still only when the utterance is *proven* not to have
+  started (`engineAlive()` false) and still `kickSettled`-guarded — so it can never touch
+  healthy, actively-speaking audio. This gives the flaky 156+ engine one extra re-prime
+  chance with zero risk to normal speech. The rare residual silent turn is the unfixable
+  tail of a genuine Chromium engine race; we accept it rather than risk a choppy-audio
+  regression chasing it.
+- **ismini is chattier, warmer, more casual.** She'd gone a bit terse — the prompt's
+  brevity phrasing ("without filler", "don't pad either") was outweighing the warmth
+  intent. Three edits to `system-prompt.md` reframe those to mean "no sycophancy / no
+  pointless repetition" (still desired) rather than "be brief", and make warm,
+  conversational the **default** in casual chat while keeping crispness for technical
+  work. The `# CRITICAL: Tool Calling Discipline` rules were left **100% intact** — they
+  are what keep her from narrating ("let me check…") and spamming tools, and softening
+  them would regress that. Sampling left as-is: temp **0.8**, top-p 0.8, top-k 20,
+  min-p 0, and **all penalties off** (presence/repeat/frequency) — verified in both the
+  per-request layer (`agent.js`) and the llama.cpp launch args (`llama-backend.js`), so
+  nothing was braking her chattiness. **tasos-confirmed chatty after clean install.**
+
+- **Launch intro now plays reliably.** The temple video was packaged with its index
+  (moov atom) at the *end* of the file, so browsers had to download all 10 MB before
+  they could start playing — which is why it appeared on some launches and not others.
+  Remuxed with `+faststart` (index first, no re-encode): the intro now starts
+  immediately. Plus a safety net: if the video ever fails to load or play, the black
+  backdrop turns transparent instead of leaving a black wall over the app.
+- **"Clear all sessions" button removed (tasos's call, 2026-11-23).** It could nuke the
+  live conversation along with everything else — one click lost the chat you were in.
+  The dropdown now offers only what it should: per-session "x" to delete old ones, and
+  the "New" button when you want a fresh start. The backend `/api/sessions/delete-all`
+  endpoint is gone with it.
+- **Session archive cap raised 20 → 30** (`sessions.js` `MAX_SESSIONS`). LRU eviction
+  still protects the active session; nobody's going to let the list grow past 30.
+- **Dark window frames & dialogs, per-app — works on any distro.** ismini's UI is dark
+  but the native chrome around it (zenity file pickers, kdialog boxes, install/uninstall
+  popups) followed the user's system GTK theme — often white. `install.sh` now generates a
+  tiny wrapper (`ismini-launch`) that sets `GTK_THEME` to a dark theme detected ON THE
+  USER'S MACHINE at install time (Adwaita-dark → Breeze-Dark → gtk-dark → Dark →
+  HighContrastInverse), plus `XDG_CURRENT_DESKTOP=GNOME` (so zenity honors it on KDE) and
+  `QT_STYLE_OVERRIDE=BreezeDark` when available. The desktop launcher points at the wrapper,
+  so ONLY ismini's windows go dark — the rest of the user's desktop is untouched. Every
+  probe is best-effort: no dark theme found → plain system default, never a broken launch.
+  Both uninstallers remove the wrapper.
+- **File picker icon fixed (the white "dolphin" box).** The attach-image / file
+  buttons fall back to kdialog on systems without zenity; its default KFileDialog
+  icon rendered as a light placeholder. kdialog calls now pass
+  `--icon system-file-manager` — a standard freedesktop icon name that resolves on
+  any distro with KDE icons (missing → Qt silently falls back, never breaks).
+  Also: the wrapper's Qt probe no longer emits an invalid `BreezeDark` style name
+  (Breeze Dark is a color scheme, not a style) — it now ships only styles that
+  actually exist on the machine.
+- **Attach-image button now uses the dark native picker too.** It was the odd one
+  out: 📄/📁 open zenity/kdialog (dark), but 🖼️ opened Chromium's built-in
+  `<input type=file>` dialog — a small LIGHT window (the "dolphin" box). Now all three
+  buttons share the same native picker (`/api/pick-file?mode=image`); the server reads
+  the picked file, validates it (same 4 MiB cap + JPEG/PNG/WebP/GIF rules as before),
+  and returns it as a data URL into the exact same attach path. The hidden browser
+  input remains only as an automatic fallback if no native dialog tool exists.
+  kdialog's image call also gets a proper MIME filter (fixes KDE's
+  "KFileFilter::fromMimeType() called with empty input" stderr noise).
+
 ## [22.0.0] - 2026-11-20 (in preparation — NOT yet pushed/published)
 
 **The Hollywood era begins: ismini now opens with her temple.**

@@ -234,10 +234,24 @@ export class LlamaBackend {
     // for a thinking-capable model means THINKING IS ON — the model emits a full
     // (invisible) reasoning trace before its first visible token. That silent phase
     // is what made ismini feel "slow / frozen" vs. LM Studio. We default it OFF so
-    // the model goes straight to the answer. It's a SERVER-LEVEL gate, so it works
-    // regardless of the model's chat template (the per-request enable_thinking kwarg
-    // is ignored by this build). Configurable via llamaCpp.reasoning ('off'|'on'|'auto')
-    // to enable a fast/careful toggle later.
+    // the model goes straight to the answer. Configurable via llamaCpp.reasoning
+    // ('off'|'on'|'auto') to enable a fast/careful toggle later.
+    //
+    // 2026-12-02 — WHY BOTH GATES (the Qwen3.8-27B-UD incident): ismini felt slow
+    // on a thinking model even with --reasoning off. Root cause: this llama.cpp
+    // build (b12577) IGNORES the per-request chat_template_kwargs.enable_thinking
+    // (agent.js still sends it — harmless, kept for newer builds), and
+    // --reasoning off in this build only controls thought-tag PARSING, not whether
+    // the template's thinking branch runs. The Qwen3.8-27B-UD template does
+    // `{%- if enable_thinking is undefined or enable_thinking is true %}` — so an
+    // UNDEFINED kwarg = thinking ON, with reasoning_effort defaulting to 'xhigh'
+    // ("think carefully through the task...") injected into the system prompt.
+    // The model then burned thousands of invisible tokens per turn before the
+    // first visible word. Fix: when reasoning is off, send enable_thinking:false
+    // EXPLICITLY in the server's default template kwargs — the template sees
+    // `false`, takes the no-thinking branch, and the generation prompt ends with
+    // an empty <think>\n\n</think> instead of an open <think>. Belt AND braces:
+    // keep --reasoning off too (correct parsing if a model ever thinks anyway).
     const reasoning = this.config.llamaCpp?.reasoning || 'off';
     // ── CPU threads ─────────────────────────────────────────────────────
     // Auto-detect PHYSICAL cores (not logical/SMT threads) for the best
@@ -279,12 +293,26 @@ export class LlamaBackend {
       '--reasoning', reasoning,
       '-ngl', '99',
       '--jinja',
+      // When thinking is off, make the template's `enable_thinking` variable
+      // EXPLICITLY false (see the reasoning comment above). Without this, the
+      // var is undefined and thinking-capable templates (Qwen3.8-27B-UD and
+      // friends) take the THINKING branch by default — invisible xhigh
+      // reasoning before every answer.
+      ...(reasoning === 'off' ? ['--chat-template-kwargs', '{"enable_thinking":false}'] : []),
       '--flash-attn', 'auto',
       '-t', String(threads),
       '-b', '2048',
       '-ub', '512',
       '-np', String(this.config.llamaCpp?.parallel || 1),
       '--kv-unified',
+      // Memory management flags (matching LM Studio's behavior for Vulkan/ROCm):
+      '--load-mode', 'mmap+mlock',  // Lock model in RAM, prevent swapping
+      '--cache-type-k', 'f16',       // Explicit KV cache types
+      '--cache-type-v', 'f16',
+      '--kv-offload',                 // Offload KV cache to GPU
+      '--main-gpu', '0',              // Use first GPU for main computation
+      '--tensor-split', '0',          // All tensors to GPU 0
+      '--split-mode', 'layer',        // Layer-wise split (not row)
     ];
     console.log(`[llama] threads: ${threads} (auto-detected physical cores)`);
     // llama-server splits the context across parallel slots (n_ctx / n_parallel). The

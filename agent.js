@@ -148,6 +148,42 @@ function cleanupModelOutput(text) {
 // or even a line of agent.js source it was reading). These are never meant to reach the
 // user. We strip any line that is (or starts with) one of our internal markers, and drop
 // bare marker fragments, so a forced summary / normal answer never leaks scaffolding text.
+// A model that ignored a tool call and instead TYPED the call as text ("[exec ...]",
+// "[<code>exec</code> ...]", a bare "exec { ... }" block) is not answering — the text is
+// scaffolding, not a reply. If the WHOLE reply is one such block (nothing else to keep),
+// return null so the caller treats the turn as empty (its normal empty-output path fires)
+// instead of showing the user a raw tool blob. (2026-12-03 test #6: the greeting note
+// said "the date needs NO tool call" and the model read that as "do not use tools" and
+// echoed an exec call as its answer.)
+function stripTypedToolCall(text) {
+  if (!text || typeof text !== 'string') return text;
+  const t = text.trim();
+  if (!t) return t;
+  const looksLikeToolCall = /\[\s*(<code>\s*)?exec\b/i.test(t) || /^\s*exec\s*\{/.test(t) || /\[\s*(<code>\s*)?(read|write|edit|delete|recall|memory_add|memory_search|weather|web_search|web_fetch)\b/i.test(t);
+  if (!looksLikeToolCall) return text;
+  // Strip markdown/code fences and the bracket wrapper, then see if anything real remains.
+  const inner = t
+    .replace(/^\s*\[\s*(<code>\s*)?/i, '')
+    .replace(/\s*<\/code>\s*\]\s*$/, '')
+    .replace(/```[a-z]*\n?|```\s*$/g, '')
+    .replace(/<\/?code>\s*/g, '')
+    .trim();
+  const residual = inner.replace(/^(exec|read|write|edit|delete|recall|memory_add|memory_search|weather|web_search|web_fetch)\b/i, '').replace(/\]\s*\/?\s*$/g, '').trim();
+  // If what's left is just a JSON-ish args blob, a bare path/command arg, or nothing —
+  // the whole reply was the call, not an answer. (A real answer always has prose around
+  // the call, e.g. "I ran [exec date] for you — it is 12:00 now.")
+  if (!residual || (residual.startsWith('{') && residual.endsWith('}')) || !residual.includes(' ')) return null;
+  // Command-arg heuristic: a real prose answer has a word of 4+ letters that is NOT
+  // a path segment, a flag, or a short command token. "ls -la /home/tasos" has none;
+  // "I ran it for you" does.
+  const proseWord = residual.split(/\s+/).some(w => {
+    const clean = w.replace(/^[\[({"']+/,'').replace(/[\])}"',.!?]+$/,'');
+    return /^[a-zA-Z]{4,}$/.test(clean);
+  });
+  if (!proseWord) return null;
+  return text;
+}
+
 function stripInternalNotes(text) {
   if (!text || typeof text !== 'string') return text;
   const MARKERS = ['[HARD STOP]', '[SYSTEM NOTE]', '[SYSTEM]', '[ismini]', '[NEED ANSWER]'];
@@ -476,6 +512,20 @@ async function toolEdit(args, workspace) {
     let content = readFileSync(resolved, 'utf8');
     if (!content.includes(args.oldText)) return 'Error: oldText not found in file.';
     const matches = content.split(args.oldText).length - 1;
+    // AMBIGUITY GUARD (2026-12-02): the old behavior silently replaced the FIRST
+    // occurrence when oldText matched several — and a small model using a bare bullet
+    // ("-" or "- ") to "append to a section" then clobbered the first bullet in the
+    // file, destroying unrelated lines (the memory.md mangling bug: a family line
+    // overwrote the Name line, "- Love: Rock" overwrote the Wife line). Refuse instead:
+    // the failure is visible in context and the model must target a specific line.
+    if (args.replaceAll !== true) {
+      if (matches > 1) {
+        return `Error: oldText matches ${matches} places in the file, so I refused to guess which one. Use a longer, more specific oldText (include the surrounding line text) so it matches exactly one place — or pass replaceAll:true if you truly want to change ALL of them.`;
+      }
+      if (/^\s*-\s*$/.test(args.oldText)) {
+        return 'Error: oldText is a bare bullet ("-") — that matches every empty line in the file. To add a line, use the write tool with the full updated file content, or use an oldText that includes the specific line you are changing.';
+      }
+    }
     if (args.replaceAll === true) {
       content = content.split(args.oldText).join(args.newText);
     } else {
@@ -483,10 +533,8 @@ async function toolEdit(args, workspace) {
       content = content.slice(0, idx) + args.newText + content.slice(idx + args.oldText.length);
     }
     writeFileSync(resolved, content, 'utf8');
-    if (args.replaceAll === true) return `Edited ${p} (${matches} occurrence(s) replaced — replaceAll)`;
-    const remaining = matches - 1;
-    return remaining > 0
-    ? `Edited ${p} (replaced first of ${matches} occurrences; ${remaining} still present — use replaceAll:true to change all, or a more specific oldText)`
+    return args.replaceAll === true
+    ? `Edited ${p} (${matches} occurrence(s) replaced — replaceAll)`
     : `Edited ${p} (1 occurrence replaced)`;
   } catch (err) { return `Error editing file: ${err.message}`; }
 }
@@ -759,13 +807,106 @@ async function toolRecall(args, sessions) {
   const q = args.query || args.q || '';
   if (!q || !q.trim()) return 'Error: "query" required for recall.';
   try {
-    const results = sessions.search(q, Number(args.limit) || 8);
-    if (!results.length) return `No past-session messages matched "${q}". Try broader keywords.`;
+    // Archive overview first: the model must SEE how much material exists before
+    // concluding "we didn't go into depth" from a thin top-5 slice. (2026-12-01:
+    // a recall test showed her dismissing a 98-message session because the top
+    // matches were short, then wandering off to grep random folders.)
+    let overview = '';
+    try {
+      const list = (typeof sessions.list === 'function') ? sessions.list() : [];
+      if (list.length) {
+        const total = list.reduce((n, s) => n + (s.messages ? s.messages.length : 0), 0);
+        const newest = list[0] ? new Date(list[0].lastActive).toISOString().slice(0, 10) : '?';
+        overview = `Archive: ${list.length} session(s), ${total} messages total, newest ${newest}. `;
+      }
+    } catch {}
+    // Count ALL matches (search clamps to 50), then show the top `limit` — the model
+    // must see how much matched, not just the slice it gets.
+    let all = sessions.search(q, 50);
+    // excludeCurrent: the user asked about a PREVIOUS session. The live session is
+    // searched first and its fresh words (same topics, same day) drown out the older
+    // session — the model then answers from the CURRENT conversation and the user says
+    // "no, that's from THIS session" (2026-12-03 recall test). Skip the active session
+    // so only real archive material is returned.
+    if (args.excludeCurrent) {
+      try {
+        const act = (typeof sessions.getActive === 'function') ? sessions.getActive() : null;
+        if (act && act.id) {
+          all = all.filter(r => r.sessionId !== act.id);
+          overview += `Current session excluded (previous sessions only). `;
+        }
+      } catch {}
+    }
+    const lim = Math.min(Math.max(1, Number(args.limit) || 8), 50);
+    const results = all.slice(0, lim);
+    if (!all.length) return `${overview}No past-session messages matched "${q}". Try a single short keyword (one word, e.g. a name or topic) — short queries match more. If several different keywords all return nothing, the topic may simply not be in the archive — say so honestly instead of searching other files or folders.`;
     const fmt = (t) => (t.length > 400 ? t.slice(0, 400) + ' …' : t);
-    return results.map((r, i) => {
-      const d = new Date(r.sessionDate).toISOString().slice(0, 10);
-      return `${i + 1}. [${r.role} · ${d} · session ${r.sessionId.slice(0, 8)}]\n${fmt(r.text)}`;
-    }).join('\n\n');
+    // Group matches by session so the model sees "this was a real conversation",
+    // not a scatter of one-liners it can dismiss as "that's all". (2026-12-01:
+    // facts spread across ~10 short user messages looked like a thin archive.)
+    const bySession = new Map();
+    for (const r of results) {
+      if (!bySession.has(r.sessionId)) bySession.set(r.sessionId, { date: r.sessionDate, items: [] });
+      bySession.get(r.sessionId).items.push(r);
+    }
+    const parts = [];
+    for (const [sid, g] of bySession) {
+      const d = new Date(g.date).toISOString().slice(0, 10);
+      parts.push(`── Session ${sid.slice(0, 8)} (${d}) — ${g.items.length} matching message(s):`);
+      for (const r of g.items) parts.push(`  [${r.role}] ${fmt(r.text)}`);
+    }
+    // CONTEXT WINDOW: a match is only half the answer. (2026-12-03 test #8:
+    // "recall routes" surfaced her own QUESTION about favorite routes, and the
+    // model concluded the user never answered — but the answer was the very
+    // NEXT user message, two turns later, and was never shown.) For each matched
+    // message, fetch its neighbours in that session and append the following
+    // messages (the answers/reactions that followed the match) so a question
+    // and its answer travel together.
+    const ctx = new Map(); // sessionId -> { messages, byIndex }
+    const fetchCtx = (sid) => {
+      if (!ctx.has(sid)) {
+        let messages = [];
+        try {
+          const list = (typeof sessions.list === 'function') ? sessions.list() : [];
+          const s = list.find(x => x.id === sid);
+          messages = (s && s.messages) || [];
+        } catch {}
+        const byIndex = new Map();
+        messages.forEach((m, i) => byIndex.set(i, m));
+        ctx.set(sid, { messages, byIndex });
+      }
+      return ctx.get(sid);
+    };
+    const mtext = (m) => {
+      if (!m) return '';
+      if (typeof m.content === 'string') return m.content;
+      if (Array.isArray(m.content)) return m.content.map(p => (p && p.text) || '').join(' ');
+      return '';
+    };
+    const mrole = (m) => (m && m.role) || '?';
+    const shown = new Set(); // "sid:i" already printed as a match
+    for (const r of results) {
+      const c = fetchCtx(r.sessionId);
+      const idx = c.messages.findIndex(m => mtext(m).trim() === r.text.trim());
+      if (idx < 0) continue;
+      shown.add(`${r.sessionId}:${idx}`);
+      // Append up to 2 FOLLOWING messages (the answers that came after the match).
+      let added = 0;
+      for (let j = idx + 1; j < c.messages.length && added < 2; j++) {
+        const m = c.messages[j];
+        const t = mtext(m).trim();
+        if (!t) continue;
+        if (m.role === 'tool') continue; // tool blobs are noise here
+        const key = `${r.sessionId}:${j}`;
+        if (shown.has(key)) continue; // already shown as another match
+        shown.add(key);
+        parts.push(`  ↳ after: [${mrole(m)}] ${fmt(t)}`);
+        added++;
+      }
+    }
+    const more = all.length > results.length ? ` (${all.length} matched in total — showing top ${results.length})` : '';
+    return overview + `"${q}" matched in ${bySession.size} session(s)${more}.\n\n` + parts.join('\n') +
+      '\n\n(These are the top matches for ONE keyword only. "↳ after:" lines are the messages that FOLLOWED the match in that session — a question and its answer travel together; do not conclude the user never answered just because the match itself is a question. If the user asked about a whole session or "everything I told you", do NOT stop here — run recall again for each topic (name, location, family, pets, work, hobbies, PC) and combine the results before answering. Never answer "that\'s all" from a single query.)';
   } catch (err) { return `Recall error: ${err.message}`; }
 }
 
@@ -965,6 +1106,10 @@ export class Agent {
       + 'Do NOT invent, guess, or substitute any other path (never /Users/…, never ~/ismini/ unless it is literally this path). '
       + `The correct path is: ${this.memoryPath}`;
     this._onProfileChanged = opts.onProfileChanged || null;
+    // HOT layer of the two-layer memory (2026-12-04): plain-text resumes of the
+    // last ~3 sessions (session-notes.md), injected after the profile. web.js owns
+    // the file and calls setUserProfile(profile, notes) again when it changes.
+    this._sessionNotes = opts.sessionNotes || '';
     // Fresh-Start compaction (Option B): web.js injects the hook that checkpoints +
     // archives + reloads when sustained ≥90% context usage is detected. Null in CLI
     // / tests — then _maybeFreshStart simply never fires.
@@ -1093,10 +1238,20 @@ export class Agent {
   // Rebuild the full system prompt from the base + the latest profile text. Called at
   // construction and again after ismini silently updates its own memory.md, so the model
   // sees fresh personal facts without a restart.
-  setUserProfile(profile) {
+  //
+  // sessionNotes (2026-12-04, two-layer memory): the HOT layer — plain-text resumes of
+  // the last ~3 sessions, written by web.js at new-session start. Injected right after
+  // the profile so "what we talked about recently" is ALWAYS in context — she remembers
+  // without being asked (the friend behavior). Bounded by the writer (3 blocks), so it
+  // can never grow into the context window.
+  setUserProfile(profile, sessionNotes) {
+    if (sessionNotes !== undefined) this._sessionNotes = sessionNotes;
     this._fullSystemPrompt = this._basePrompt +
       (profile && String(profile).trim()
         ? '\n\n# User Profile (always known — use it naturally)\n' + String(profile).trim()
+        : '') +
+      (this._sessionNotes && String(this._sessionNotes).trim()
+        ? '\n\n# Recent sessions (always known — your memory of the last conversations)\n' + String(this._sessionNotes).trim()
         : '');
   }
 
@@ -1203,6 +1358,12 @@ export class Agent {
         // A single flaky empty response (a thinking model that "runs out" mid-thought,
         // a transient hiccup) should not kill the whole turn — but we only retry on the
         // EMPTY case, never on real API errors (those are surfaced to the user).
+        //
+        // STREAMING (2026-12-04): chunks are written to stdout IMMEDIATELY for the
+        // letter-by-letter typing effect. Note: on tool steps, the pre-call text may
+        // appear briefly before the tool card closes it, then the post-call answer
+        // streams as a new bubble. This is a minor visual artifact accepted in
+        // exchange for the typing effect on final answers.
         const callOnce = async () => {
           const { promise, activity } = raceWithInactivity(
             this._callLM(truncated, {
@@ -1210,7 +1371,7 @@ export class Agent {
               signal: this._abort.signal,
               onChunk: (chunk) => {
                 streamedContent += chunk;
-                process.stdout.write(chunk);
+                process.stdout.write(chunk); // immediate streaming for typing effect
                 activity(); // keep the inactivity watchdog happy on long generations
               },
             }),
@@ -1260,8 +1421,6 @@ export class Agent {
           throw err;
         }
 
-        if (streamedContent.trim()) process.stdout.write('\n   ' + this.ui._c('modelBorder', line) + '\n');
-
         // If the model STILL returned nothing usable after the smaller-window retry,
         // force a final answer from what's in context instead of failing the turn.
         const stillEmpty = !response?.choices?.[0]?.message ||
@@ -1285,7 +1444,8 @@ export class Agent {
           id: typeof tc.id === 'string' && tc.id ? tc.id : `call_${tc.name}_${Date.now().toString(36)}${Math.floor(Math.random() * 1e4).toString(36)}`,
         }));
 
-        if (streamedContent.trim()) process.stdout.write('\n');
+        // Note: chunks were already written to stdout immediately in onChunk for the
+        // typing effect. No need to write streamedContent again here.
 
         // ── No tool calls → final answer ──
         if (toolCalls.length === 0) {
@@ -1322,7 +1482,8 @@ export class Agent {
             this.ui.showModelMessage(fallback);
           } else {
             this._consecutiveEmptyTurns = 0;
-            const finalText = (cleaned && cleaned.trim()) || (streamedContent && streamedContent.trim()) || '';
+            let finalText = (cleaned && cleaned.trim()) || (streamedContent && streamedContent.trim()) || '';
+            finalText = stripTypedToolCall(finalText); // a reply that is ONLY a typed tool call is no reply
             if (finalText) {
               this._push('assistant', finalText);
               if (!streamedContent.trim()) this.ui.showModelMessage(finalText);
@@ -1411,7 +1572,7 @@ export class Agent {
           const result = tc.argsError
             ? `Error: your ${tc.name} arguments were not valid JSON — re-issue this call with valid JSON. Raw: ${String(tc.args).slice(0, 200)}`
             : await this._executeTool(tc.name, tc.args);
-          this.ui.showToolOutput(tc.name, result);
+          this.ui.showToolOutput(tc.name, result, tc.args);
 
           if (isToolError(tc.name, result)) {
             this._toolFailStreak[tc.name] = (this._toolFailStreak[tc.name] || 0) + 1;
@@ -1535,6 +1696,7 @@ export class Agent {
     let finalText = (finalResponse?.choices?.[0]?.message?.content || '').trim() || finalStreamedContent.trim();
     // Never leak ismini's own internal scaffolding text into the user's answer.
     finalText = stripInternalNotes(finalText);
+    finalText = stripTypedToolCall(finalText); // a reply that is ONLY a typed tool call is no reply
     if (finalText) {
       this._push('assistant', finalText);
       // If tokens were already streamed to the UI (live bubble), do NOT broadcast a
@@ -1581,6 +1743,51 @@ export class Agent {
       const it = this._tokCache.keys();
       for (let i = 0; i < 512; i++) this._tokCache.delete(it.next().value);
     }
+  }
+
+  // Cheap estimate of what the model will see on the next call, for the ctx chip.
+  // Used by web.js to keep the chip live between model calls (new/switched
+  // sessions, idle counter). Deliberately does NOT run the full enforcement pass:
+  // _enforceContextWindow mutates this._stubCache (monotonic stubbing), so calling
+  // it every 60s would pre-stub messages that a real model call might not need
+  // stubbed yet — changing what the model sees on the next turn. Instead we count
+  // the same way _enforceContextWindow does (system prompt + tools + every
+  // message, exact /tokenize cache when available) but only count — no stubbing,
+  // no shrinking, no cache writes.
+  async estimateContextUsage() {
+    try {
+      if (!this.messages.length) return null; // nothing to measure yet
+      await this._primeTokenCache(this.messages);
+      let charsPerToken = 4.0;
+      if (this.modelId) {
+        const id = this.modelId.toLowerCase();
+        if (id.includes('qwen') || id.includes('llama')) charsPerToken = 3.5;
+        else if (id.includes('phi')) charsPerToken = 3.8;
+      }
+      const tok = (m) => {
+        const text = msgText(m);
+        if (text) {
+          const exact = this._tokCache.get(tokKey(text));
+          if (exact !== undefined) return exact + 12; // per-message template overhead
+        }
+        const rate = m.role === 'tool' ? Math.min(charsPerToken, 2.2) : charsPerToken;
+        let chars = Array.isArray(m.content)
+          ? m.content.reduce((t, p) => t + (typeof p?.text === 'string' ? p.text.length : p?.type === 'image_url' ? 4096 : 0), 0)
+          : typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content ?? '').length;
+        if (Array.isArray(m.tool_calls)) chars += JSON.stringify(m.tool_calls).length;
+        return Math.ceil(chars / rate) + 12;
+      };
+      // Same overhead model as _enforceContextWindow: the REAL system prompt is
+      // injected by _callLM after budgeting (this.messages never holds it), plus
+      // ~2200 tokens of tool schemas.
+      const sysTok = tok({ role: 'system', content: this._fullSystemPrompt || '' }) + 2200;
+      let used = sysTok;
+      for (const m of this.messages) used += tok(m);
+      // Same total as _enforceContextWindow — one source of truth for the chip.
+      const effCap = this.effectiveContextWindow || (this.contextWindow || 32768);
+      const ctx = Math.min(this.contextWindow || 32768, effCap);
+      return { used, total: ctx };
+    } catch { return null; }
   }
 
   async _enforceContextWindow(messages, modelId) {
@@ -1847,10 +2054,10 @@ export class Agent {
                     { type: 'function', function: { name: 'exec', description: "Execute a shell command on the local machine where ismini runs (the user's own machine). Runs as your normal user by default. Args: command (string); sudo (boolean, default false) — set true ONLY when the task genuinely needs root (e.g. apt install, changing system files). Returns stdout/stderr output.", parameters: { type: 'object', properties: { command: { type: 'string' }, sudo: { type: 'boolean', description: 'Run with root privileges. Default false — only true when the task requires it.' } }, required: ['command'], additionalProperties: false } } },
                     { type: 'function', function: { name: 'web_search', description: 'Search the web (DuckDuckGo) and get readable results. Args: query (string). ALWAYS use this for web lookups instead of exec/curl.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false } } },
                     { type: 'function', function: { name: 'web_fetch', description: 'Fetch a URL and return its readable text. Args: url (string). ALWAYS use this to read web pages instead of exec/curl.', parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'], additionalProperties: false } } },
-                    { type: 'function', function: { name: 'weather', description: 'Get current weather (condition + temperature) for a place. Args: location (string, e.g. "Afantou, Rhodes, Greece"). Use the user\'s location from your profile. Returns a short one-liner like "Rainy, 18°C in Afantou, Rhodes, Greece."', parameters: { type: 'object', properties: { location: { type: 'string' } }, required: ['location'], additionalProperties: false } } },
+                    { type: 'function', function: { name: 'weather', description: 'Get current weather (condition + temperature) for a place. Args: location (string, e.g. "<town>, <island>, <country>"). Use the user\'s location from your profile. Returns a short one-liner with the condition and temperature for that place.', parameters: { type: 'object', properties: { location: { type: 'string' } }, required: ['location'], additionalProperties: false } } },
                     { type: 'function', function: { name: 'memory_add', description: 'Save a short, durable, non-sensitive PROJECT decision or transient note to local memory (searchable fact log). NOT for identity/personal facts — those go to the memory.md profile via write/edit. Args: text (string), category (optional string).', parameters: { type: 'object', properties: { text: { type: 'string' }, category: { type: 'string' } }, required: ['text'], additionalProperties: false } } },
                     { type: 'function', function: { name: 'memory_search', description: 'Search local long-term memory. Args: query (string), limit (optional number). Use when past facts/preferences may be relevant.', parameters: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'number' } }, required: ['query'], additionalProperties: false } } },
-                    { type: 'function', function: { name: 'recall', description: 'Search ALL past ismini sessions (the conversation archive) by keyword and return matching messages with their date and session. Use this to answer "what did we do/decide/say before?" or to find earlier context. Args: query (string) — keywords; limit (optional number, default 8).', parameters: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'number' } }, required: ['query'], additionalProperties: false } } },
+                    { type: 'function', function: { name: 'recall', description: 'Search ALL past ismini sessions (the conversation archive) by keyword and return matching messages with their date and session. Use this to answer "what did we do/decide/say before?" or to find earlier context. Args: query (string) — use ONE short keyword (a name or topic); long phrases match little. limit (optional number, default 8). excludeCurrent (optional boolean) — set true when the user asks about a PREVIOUS session: it skips the live session, whose fresh words would otherwise drown out the older one. The result starts with an archive overview (session/message counts) — never conclude the archive is empty or thin from one query; try another keyword first.', parameters: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'number' }, excludeCurrent: { type: 'boolean' } }, required: ['query'], additionalProperties: false } } },
                     { type: 'function', function: { name: 'memory_delete', description: 'Delete a local memory by id. Args: id (string).', parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false } } },
                     { type: 'function', function: { name: 'skills', description: 'The skill shelf: reusable "how I fixed X" recipes you have saved. Actions: "list" (see all skill titles + one-line summaries), "read" (get the full steps of one skill by name), "save" (write a new skill — name + content), "delete" (remove a skill by name). CHECK THE SHELF FIRST when facing a problem you may have solved before. After solving a non-trivial problem, OFFER to save it as a skill (the user must confirm).', parameters: { type: 'object', properties: { action: { type: 'string', enum: ['list', 'read', 'save', 'delete'] }, name: { type: 'string' }, content: { type: 'string' } }, required: ['action'], additionalProperties: false } } },
     ];
@@ -1912,17 +2119,13 @@ export class Agent {
                                 messages: apiMessages,
                                 ...(opts.noTools ? {} : { tools, tool_choice: 'auto' }),
                                 stream: stream,
-                                // Sampling is pinned for stability across server upgrades.
-                                // Qwen3 non-thinking recommendation. presence_penalty stays 0 —
+                                // Sampling (tasos's pinned values, 2026-12-06): temp 0.8,
+                                // top_p 0.95, top_k 40, min_p 0. Temperature stays overridable
+                                // via config.json agent.temperature. presence_penalty stays 0 —
                                 // penalties would punish the repeated quotes/braces that
                                 // tool-call JSON legitimately needs.
-                                // temperature 0.8 (was 0.7): a gentle warmth/playfulness bump so
-                                // ismini sounds more like a lively friend in casual chat, while
-                                // staying low enough that tool-call JSON stays clean and reliable.
-                                // Do NOT go much higher — small models get sloppy with brackets/
-                                // quotes on exec/edit calls as temperature climbs.
                                 temperature: this.temperature ?? 0.8,
-                                top_p: 0.8, top_k: 20, min_p: 0,
+                                top_p: 0.95, top_k: 40, min_p: 0,
                                 max_tokens: this.maxTokens || 8192,
                                 chat_template_kwargs: { enable_thinking: false },
     });
@@ -1967,15 +2170,19 @@ export class Agent {
     // model emitted as text (antml:invoke / antml:function / …).
     // fullContent accumulates the CLEANED text (markup stripped) so the
     // session history never stores raw tool-call markup.
+    //
+    // STREAMING (2026-12-04): tokens are sent to onChunk IMMEDIATELY for the
+    // letter-by-letter typing effect. The line formatter is used only for the
+    // final accumulated content (for session history), not for streaming.
     let fullContent = '';
     const cleanOnChunk = (chunk) => {
       fullContent += chunk;
-      if (onChunk) onChunk(chunk);
+      if (onChunk) onChunk(chunk); // immediate streaming for typing effect
     };
     const toolStripper = createToolMarkupStripper(cleanOnChunk);
-    const fmt = createLineFormatter((line) => {
-      if (onChunk) toolStripper.push(line);
-    });
+    // Note: we don't use the line formatter for streaming — it buffers lines.
+    // The formatter is only needed for the final accumulated content if we were
+    // storing it, but we're already accumulating in fullContent above.
 
       const toolCalls = [];
       let currentToolIdx = -1;
@@ -2008,7 +2215,7 @@ export class Agent {
             }
             const delta = parsed.choices?.[0]?.delta;
             if (!delta) continue;
-            if (delta.content) fmt.push(delta.content);
+            if (delta.content) cleanOnChunk(delta.content); // immediate streaming, no line buffering
             if (delta.tool_calls && delta.tool_calls.length > 0) {
               hasToolCall = true;
               for (const tc of delta.tool_calls) {
@@ -2025,7 +2232,6 @@ export class Agent {
       }
 
       if (apiError) throw new Error(apiError);
-      fmt.flush();
       toolStripper.flush();
 
     if (!fullContent.trim() && toolCalls.length === 0) {

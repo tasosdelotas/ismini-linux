@@ -62,7 +62,7 @@ class WebUI {
   showWarning(text) { this.broadcast({ type: 'warn', text: String(text) }); }
   showError(text) { this.broadcast({ type: 'error', text: String(text) }); }
   showModelMessage(text) { this.broadcast({ type: 'model', text: String(text) }); }
-  showToolOutput(name, result) { this.broadcast({ type: 'tool', name: String(name), result: String(result) }); }
+  showToolOutput(name, result, args) { this.broadcast({ type: 'tool', name: String(name), result: String(result), args: args && typeof args === 'object' ? args : null }); }
   // Context-usage telemetry for the footer chip ("ctx 3.2k / 8k"). Sent after every
   // model call with the token count of exactly what the model will see.
   showContextUsage(used, total) { this.broadcast({ type: 'contextUsage', used: Number(used) || 0, total: Number(total) || 0 }); }
@@ -180,6 +180,18 @@ function todayStr() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
+// Human-readable local date + time ("Thursday, December 3, 2026, 16:55") — injected
+// INTO the greeting note by the server. The model never runs `date` for the greeting:
+// a small model that runs date and then re-reads memory.md (the one-fact-one-save
+// rule) buries the date result under the newer read and composes the greeting from
+// its own weights — the "Friday, June 13, 2025" bug (2026-12-03). The server's clock
+// is the single source of truth; there is nothing left to hallucinate.
+function nowHuman() {
+  const d = new Date();
+  const day = d.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+  const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return `${day}, ${time}`;
+}
 function readGreetState() {
   try { return JSON.parse(readFileSync(STATE_FILE, 'utf8')); } catch { return {}; }
 }
@@ -198,16 +210,26 @@ function isGreeting(text) {
   return GREET_RE.test(t) || /^(hi|hey|hello|yo|howdy|hiya)\b/.test(t);
 }
 // Does the profile (memory.md) already have a name / location filled in?
-// Matches the list-item format: "- Name: Tasos" (not the section header "# About the user").
+// memory.md is now FREE-FORM (2026-12-02 — the rigid bullet template was the
+// trigger for the edit-mangling bug), so the model may write "- Name: <name>",
+// "My name is <name>.", or anything in between. Be tolerant:
+//   Name     → a "Name: X" line (any style) OR a first-person "my name is X" sentence.
+//   Location → a "Location: X" line OR any recognizable Greek place word — the
+//              target user is Greek, and a free-form file may say "i live in
+//              <town>, <island>" without the word "Location".
 function profileHas(field) {
   const profile = readUserProfile();
   if (!profile) return false;
-  // Check line-by-line: is there a non-space character after "Field: " on the same line?
   const lines = profile.split('\n');
-  for (const line of lines) {
-    const trimmed = line.trim();
-    const re = new RegExp('^\\s*-?\\s*' + field + ':\\s*(\\S)', 'i');
-    if (re.test(trimmed)) return true;
+  if (field === 'Name') {
+    const nameLine = /^\s*-?\s*name:\s*(\S)/i;
+    const myName = /\bmy\s+name\s+is\b/i;
+    return lines.some(l => nameLine.test(l.trim()) || myName.test(l));
+  }
+  if (field === 'Location') {
+    const locLine = /^\s*-?\s*location:\s*(\S)/i;
+    const places = /\b(greece|greece\b|athens|rhodes|afantou|thessaloniki|patras|patra|heraklion|larissa|volos|kos|krete|crete|kyllini|igoumenitsa|korou|korry|chania|retimno|serres|lamia|kalamata|ioannina|jannina|xanthi|komotini|tripoli|sparta|argos|nafplio|volos|mitilini|lesbos|samothraki|sikios|syros|paros|naxos|sifnos|milos|kythira|zakinthos|kefalonia|lefkas|corfu|kerkyra|rodos|kos\b|kalymnos|paxos|lefkada|amaliada|korydallos|igoumenitsa|drama|kavala|alexandroupoli|kilkis|fluina|veria|ptolemaida|kozani|katerini|serres|didymoteicho|oristada|serrai)\b/i;
+    return lines.some(l => locLine.test(l.trim()) || places.test(l));
   }
   return false;
 }
@@ -222,6 +244,121 @@ function readUserProfile() {
     }
   } catch {}
   return '';
+}
+
+// ── Two-layer memory: session-notes.md (HOT layer) ─────────────────────
+// (2026-12-04, tasos's EUREKA.) Plain-text resumes of the last ~3 sessions,
+// injected into the system prompt right after the profile. At NEW-SESSION
+// START the server asks the model to summarize the session that just ended
+// (same tool-free _callLM pattern as performFreshStart) and prepends the
+// resume; the file keeps only the last MAX_NOTE_BLOCKS blocks. This is the
+// "friends remember without reminding" layer — the recall tool stays as the
+// deep-dive for older material (the COLD layer, sessions.json).
+const SESSION_NOTES_FILE = join(DATA_DIR, 'session-notes.md');
+const MAX_NOTE_BLOCKS = 3;
+
+// Read the hot-layer notes file (may not exist yet — that's fine).
+function readSessionNotes() {
+  try {
+    if (existsSync(SESSION_NOTES_FILE)) return readFileSync(SESSION_NOTES_FILE, 'utf8').trim();
+  } catch {}
+  return '';
+}
+
+// Split the notes file into "## Session …" blocks (newest first, as written).
+function splitNoteBlocks(text) {
+  const blocks = [];
+  let cur = null;
+  for (const line of String(text || '').split('\n')) {
+    if (/^##\s+Session\b/i.test(line)) {
+      if (cur) blocks.push(cur);
+      cur = [line];
+    } else if (cur) {
+      cur.push(line);
+    }
+  }
+  if (cur) blocks.push(cur);
+  return blocks.map(b => b.join('\n').trim()).filter(Boolean);
+}
+
+// Prepend a resume block, keep only the newest MAX_NOTE_BLOCKS, write atomically.
+// Returns true when the file changed.
+function writeSessionNotes(resumeText) {
+  const t = String(resumeText || '').trim();
+  if (!t) return false;
+  const blocks = [t, ...splitNoteBlocks(readSessionNotes())].slice(0, MAX_NOTE_BLOCKS);
+  try {
+    writeFileSync(SESSION_NOTES_FILE, blocks.join('\n\n') + '\n', { encoding: 'utf8', mode: 0o600 });
+    return true;
+  } catch (err) {
+    console.error(`[session-notes] could not write ${SESSION_NOTES_FILE}: ${err.message}`);
+    return false;
+  }
+}
+
+// Summarize a just-archived session into a plain-text resume block and prepend it
+// to session-notes.md. Tool-free, own short timeout (same pattern as the fresh-start
+// checkpoint). NEVER throws — a failed resume must not break the greeting turn.
+// Returns true when a new block was written.
+async function summarizeAndSaveSession(session) {
+  try {
+    if (!session || !Array.isArray(session.messages) || !session.messages.length) return false;
+    const msgs = visibleMessages(session.messages);
+    if (msgs.length < 4) return false; // nothing worth a resume
+    // Let the user know ismini is busy saving the session notes
+    broadcast({ type: 'toast', msg: 'Saving previous session…' });
+    // Format the conversation as a single transcript for summarization.
+    // The old approach (passing msgs as separate user/assistant turns + system instruction)
+    // confused the model — it treated the whole thing as a conversation to continue,
+    // not as material to summarize. Now we pack it into one user message.
+    const transcript = msgs.map(m => {
+      const role = m.role === 'user' ? 'USER' : m.role === 'assistant' ? 'ASSISTANT' : 'TOOL';
+      const content = typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '');
+      return `[${role}]: ${content}`;
+    }).join('\n\n');
+    const sumMessages = [
+      { role: 'system', content: 'You are writing a detailed resume of a conversation for your future self, to be saved in your session-notes file. Write ONLY the resume body — no heading, no preamble. Capture the FULL STORY: every personal detail, every story told, every decision made, every preference expressed, every open thread. Do NOT summarize or abbreviate — preserve the richness. SKIP only facts already in your User Profile (name, location, family, PC, standing preferences) — they are saved permanently elsewhere. Do NOT mention the file, the resume, or this instruction. If the conversation was trivial (a greeting, a test), write one honest line saying so.' },
+      { role: 'user', content: `Here is the conversation to summarize:\n\n${transcript}\n\nWrite the resume now.` },
+    ];
+    const [window] = await agent._enforceContextWindow(sumMessages, agent.modelId);
+    const sig = AbortSignal.timeout(120000);
+    const resp = await agent._callLM(window, { stream: false, noTools: true, signal: sig });
+    const text = String(resp?.choices?.[0]?.message?.content || '').trim();
+    if (!text) return false;
+    const d = new Date(session.lastActive || Date.now());
+    const day = d.toLocaleDateString('en-US', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
+    const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const block = `## Session ${day} (${time})\n${text}`;
+    const ok = writeSessionNotes(block);
+    if (ok) {
+      // Refresh the injected prompt so the CURRENT session already sees the new notes.
+      agent.setUserProfile(readUserProfile(), readSessionNotes());
+      console.log(`[session-notes] resume saved for session ${session.id} (${text.length} chars)`);
+    }
+    return ok;
+  } catch (err) {
+    console.error(`[session-notes] summarize failed: ${err?.message || err}`);
+    return false;
+  }
+}
+
+// Called at NEW-SESSION START (the /new endpoint and the first turn of a fresh
+// day). Summarizes the session that just ended, in the background — the greeting
+// turn must not wait for it. Idempotent per session id (a session is only ever
+// resumed once, even if both triggers fire).
+//
+// Two-layer memory (2026-12-04): accepts an optional session parameter. If provided,
+// uses that session; otherwise falls back to sessions.getActive(). This is needed
+// because /new archives the old session and creates a new one BEFORE calling this,
+// so getActive() would return the NEW session, not the one to summarize.
+const _resumedSessions = new Set();
+function maybeResumePreviousSession(sessionToResume) {
+  try {
+    const prev = sessionToResume || sessions.getActive();
+    if (!prev || _resumedSessions.has(prev.id)) return;
+    _resumedSessions.add(prev.id);
+    summarizeAndSaveSession(prev).catch(() => {});
+  } catch {}
 }
 
 const LEGACY_TOOL_PREFIX = '[NEED ANSWER] Command output below. Summarize it and give a direct text answer — do not call more tools unless the task explicitly requires it.\n\n';
@@ -268,6 +405,9 @@ const agent = new Agent({
   modelId: '',
   systemPrompt: resolveSystemPrompt(),
   userProfile: readUserProfile(),
+  // HOT layer of the two-layer memory (2026-12-04): resumes of the last ~3
+  // sessions, injected right after the profile. See summarizeAndSaveSession().
+  sessionNotes: readSessionNotes(),
   timeoutSeconds: config.agent.timeoutSeconds || 3600,
   contextWindow: config.agent.contextWindow || 8192,
   effectiveContextWindow: config.agent.effectiveContextWindow,
@@ -283,7 +423,9 @@ const agent = new Agent({
   requestConfirmation,
   // After ismini silently saves a personal fact to its own memory.md, re-read the
   // profile so the model sees the new facts immediately (no restart needed).
-  onProfileChanged: () => agent.setUserProfile(readUserProfile()),
+  // The session-notes HOT layer rides along so a mid-session profile save never
+  // drops the recent-sessions section from the prompt.
+  onProfileChanged: () => agent.setUserProfile(readUserProfile(), readSessionNotes()),
   // Fresh-Start compaction (Option B): agent.js detects sustained ≥90% context usage
   // and hands off here to checkpoint + archive + reload. See performFreshStart().
   freshStartHook: (info) => performFreshStart(info),
@@ -415,6 +557,7 @@ async function performFreshStart({ used, total }) {
   //    finally block and re-synced on the user's next message.
   broadcast({ type: 'reset', sessionId: newSession.id, reason: 'fresh-start' });
   console.log(`[fresh-start] checkpoint → ${checkpointFile} (${checkpointText.length} chars); session ${prev.id} archived → ${newSession.id}`);
+  refreshCtxChip(); // chip: the fresh session is small again — show the real count
   return true;
 }
 
@@ -433,6 +576,20 @@ if (rawActiveSession) {
   sessions.create();
   console.log('session → new');
 }
+
+// ── Live ctx chip ─────────────────────────────────────────────────────────
+// The chip was only updated after a model call (agent.js iteration), so on a
+// fresh/switched conversation it sat on the previous session's number — or
+// nothing — for the whole conversation. Recompute it whenever the active
+// conversation changes (startup, /new, switch, delete, fresh-start) so the
+// footer always reflects the session the user is actually in.
+async function refreshCtxChip() {
+  try {
+    const u = await agent.estimateContextUsage();
+    if (u && ui && typeof ui.showContextUsage === 'function') ui.showContextUsage(u.used, u.total);
+  } catch {}
+}
+setInterval(refreshCtxChip, 60000).unref(); // slow catch-all: self-corrects any drift
 // Surface a corrupt/unreadable sessions.json once — otherwise the loss of all past
 // history looks like "you never told me" and recall silently returns nothing.
 if (sessions.loadError) console.warn(`[sessions] ${sessions.loadError}`);
@@ -470,7 +627,7 @@ async function runTurn(text, greetingNote) {
       const s = Buffer.isBuffer(chunk) ? chunk.toString(enc) : String(chunk);
       const t = s.trim();
       if (t && !/^─+$/.test(t)) {
-        if (!/^\[?(turn|data|ismini)\]/.test(t) && !/^(model|session|last client|no clients|client returned)/.test(t) && !/^bye!/.test(t)) {
+        if (!/^\[?(turn|data|ismini|session-notes)\]/.test(t) && !/^(model|session|last client|no clients|client returned)/.test(t) && !/^bye!/.test(t)) {
           broadcast({ type: 'token', text: s });
         }
       }
@@ -559,11 +716,34 @@ function runPicker(bin, args) {
 }
 
 async function pickNativeFile(mode) {
+  // kdialog gets --icon system-file-manager: the default KFileDialog icon is a
+  // LIGHT placeholder on dark setups (the "white file manager window" look).
+  // The name resolves via the standard freedesktop icon theme on every distro
+  // that ships KDE icons; if it's missing, Qt silently falls back — harmless.
   const candidates = mode === 'folder'
-    ? [{ bin: 'zenity', args: ['--directory', '--title=Pick a folder for ismini'] }, { bin: 'kdialog', args: ['--getexistingdirectory', '', '--title', 'Pick a folder for ismini'] }]
-    : [{ bin: 'zenity', args: ['--file-selection', '--title=Pick a file for ismini'] }, { bin: 'kdialog', args: ['--getopenfilename', '', '--title', 'Pick a file for ismini'] }];
+    ? [{ bin: 'zenity', args: ['--directory', '--title=Pick a folder for ismini'] }, { bin: 'kdialog', args: ['--getexistingdirectory', '', '--title', 'Pick a folder for ismini', '--icon', 'system-file-manager'] }]
+    : mode === 'image'
+      // Image attach: kdialog gets an explicit MIME filter — without one, KDE
+      // prints "KFileFilter::fromMimeType() called with empty input" on stderr.
+      ? [{ bin: 'zenity', args: ['--file-selection', '--title=Pick an image for ismini'] }, { bin: 'kdialog', args: ['--getopenfilename', '', 'image/jpeg;image/png;image/webp;image/gif', '--title', 'Pick an image for ismini', '--icon', 'system-file-manager'] }]
+      : [{ bin: 'zenity', args: ['--file-selection', '--title=Pick a file for ismini'] }, { bin: 'kdialog', args: ['--getopenfilename', '', '--title', 'Pick a file for ismini', '--icon', 'system-file-manager'] }];
   for (const c of candidates) { const r = await runPicker(c.bin, c.args); if (r.ran) return r; }
   return { error: 'no native file dialog available' };
+}
+
+// Read a picked image and return it as a data URL (the UI reuses the exact same
+// setAttachedImage({name, dataUrl}) path as the browser <input> fallback).
+function readImageAsDataUrl(path) {
+  try {
+    const buf = readFileSync(path);
+    if (buf.byteLength > 4 * 1024 * 1024) return { error: 'Image too large (max 4 MiB)' };
+    const ext = (path.split('.').pop() || '').toLowerCase();
+    const mime = { jpeg: 'image/jpeg', jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' }[ext];
+    if (!mime) return { error: 'Choose JPEG, PNG, WebP, or GIF' };
+    return { dataUrl: `data:${mime};base64,${buf.toString('base64')}`, name: path.split('/').pop() };
+  } catch {
+    return { error: 'Could not read the picked image' };
+  }
 }
 
 let pickLockPromise = Promise.resolve();
@@ -709,6 +889,17 @@ tick();
       res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'image/jpeg', 'cache-control': 'no-cache', 'content-length': STATIC_ASSETS.cogito.length });
       res.end(STATIC_ASSETS.cogito);
     }
+    else if (req.method === 'GET' && url.pathname.startsWith('/icons/')) {
+      // Model-family logos (model manager). Whitelisted names only, served
+      // same-origin so the strict CSP never blocks them. Works fully offline.
+      const name = url.pathname.slice('/icons/'.length).replace(/\.png$/i, '').toLowerCase();
+      const ICON_WHITELIST = new Set(['cohere', 'deepseek', 'gemini', 'google', 'groq', 'kimi', 'meta', 'microsoft', 'mistral', 'nvidia', 'openai', 'qwen', 'rwkv', 'xai', 'yi']);
+      if (!ICON_WHITELIST.has(name)) return sendJson(res, 404, { error: 'no icon' });
+      const path = join(__dirname, 'web', 'icons', 'color', name + '.png');
+      try { statSync(path); } catch { return sendJson(res, 404, { error: 'no icon' }); }
+      res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'image/png', 'cache-control': 'public, max-age=604800' });
+      createReadStream(path).pipe(res);
+    }
     else if (req.method === 'GET' && url.pathname === '/events') {
       res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform', 'connection': 'keep-alive' });
       res.write('retry: 2000\n\n');
@@ -774,23 +965,29 @@ tick();
         const state = readGreetState();
         const isFreshDay = state.lastGreeted !== todayStr();
         if (isFreshDay) {
+          // Two-layer memory (2026-12-04): a fresh day means the previous session
+          // is over — give it a resume in session-notes.md (background, never
+          // blocks the greeting). Idempotent per session id.
+          maybeResumePreviousSession();
           const hasName = profileHas('Name');
           const hasLoc = profileHas('Location');
+          const now = nowHuman();
+          const dateLine = `Today is ${now} — this is the REAL date and time from the server; state it exactly like this and NEVER invent or change it (do not run date, do not guess).`;
           let note;
           if (hasName && hasLoc) {
-            note = '[GREETING — first time today] Give the full warm greeting: greet the user by their name, run `date` via the exec tool to get today\'s date and current time, use the weather tool with their location to report condition + temperature, then ask "How can I help you?" Keep it to 2-3 sentences. Tool calls (exec for date, weather) ARE expected here — this overrides the "zero tool calls for greetings" rule.';
+            note = `[GREETING — first time today] Give the full warm greeting: greet the user by their name, state the date and time (${dateLine}), use the weather tool with their location to report condition + temperature, then ask "How can I help you?" Keep it to 2-3 sentences. The weather tool call IS expected here — this overrides the "zero tool calls for greetings" rule. The date is plain text in your reply — NEVER call a tool for it and NEVER type a tool call as text.`;
           } else if (hasName && !hasLoc) {
-            note = '[GREETING — first time today] Greet the user by their name, run `date` via the exec tool to get today\'s date and current time, then ask where they live (you need their location to report the weather). Keep it warm and to 2-3 sentences. Tool calls (exec for date) ARE expected here.';
+            note = `[GREETING — first time today] Greet the user by their name, state the date and time (${dateLine}), then ask where they live (you need their location to report the weather). Keep it warm and to 2-3 sentences. The date is plain text in your reply — it is given above; NEVER call a tool for it and NEVER type a tool call as text.`;
           } else if (!hasName && hasLoc) {
-            note = '[GREETING — first time today] Greet warmly, run `date` via the exec tool to get today\'s date and current time, use the weather tool with their location to report condition + temperature, then ask what you should call them (their name). Keep it to 2-3 sentences. Tool calls (exec for date, weather) ARE expected here.';
+            note = `[GREETING — first time today] Greet warmly, state the date and time (${dateLine}), use the weather tool with their location to report condition + temperature, then ask what you should call them (their name). Keep it to 2-3 sentences. The weather tool call IS expected here; the date is plain text in your reply — NEVER call a tool for it and NEVER type a tool call as text.`;
           } else {
-            note = '[GREETING — first time today, profile is empty] Greet warmly, run `date` via the exec tool to get today\'s date and current time, then gently invite them to share a little about themselves: what you should call them (their name), where they live (for the weather), and — if they feel like it — what they\'re working on or a hobby. Make it feel like a friendly "tell me about yourself", NOT a checklist or interrogation; 2-3 sentences, easy to answer, and clearly optional. If they share any of this, save it to memory.md (name, location, etc.) using the edit/write tool. Tool calls (exec for date) ARE expected here.';
+            note = `[GREETING — first time today, profile is empty] The profile is EMPTY: you do NOT know their name or location — do NOT guess either one (a guessed name or city is wrong even if it turns out right, and it stops you saving the real one when they tell you). Greet warmly WITHOUT a name, state the date and time (${dateLine}), SKIP the weather tool (no location yet), then gently invite them to share a little about themselves: what you should call them (their name), where they live (for the weather), and — if they feel like it — what they are working on or a hobby. Make it feel like a friendly "tell me about yourself", NOT a checklist or interrogation; 2-3 sentences, easy to answer, and clearly optional. NEVER mention the profile, blank fields, or saving — no "I notice I have a blank spot in my memory", no "I should have your name saved"; you are a friend getting to know someone, and the saving happens silently. If they share any of this, save it to memory.md (name, location, etc.) using the write tool with the full updated file. The date is plain text in your reply — it is given above; NEVER call a tool for it and NEVER type a tool call as text.`;
           }
           markGreeted();
           runTurn(content, note);
         } else {
           // Same day, already greeted → normal "hi", no date/weather.
-          runTurn(content, '[GREETING — already greeted today] The user said hi again today. Just respond warmly and briefly (a normal "hi"), do NOT repeat the date, time, or weather.');
+          runTurn(content, '[GREETING — already greeted today] The user said hi again today. Do NOT repeat the date, time, or weather. But still be a FRIEND, not a doorman: greet them by the name in your profile (never a name from these instructions), ask how they are or how their day is going, and if your profile has people or pets, warmly check in on one of them by ITS name from the profile. 2-3 warm sentences — never a one-word "hi".');
         }
       } else {
         runTurn(content); // runTurn manages busy: sets true, resets in finally
@@ -817,9 +1014,16 @@ tick();
     else if (req.method === 'POST' && url.pathname === '/new') {
       if (busy) return sendJson(res, 409, { error: 'agent busy' });
       sessions.saveActive(visibleMessages(agent.messages));
+      // Two-layer memory (2026-12-04): capture the session that just ended BEFORE
+      // archiving, so maybeResumePreviousSession can summarize it.
+      const prevSession = sessions.getActive();
       const newSession = sessions.archiveAndCreate();
       agent.reset();
       broadcast({ type: 'reset', sessionId: newSession.id });
+      refreshCtxChip(); // chip: new conversation → fresh (low) count
+      // Two-layer memory: the session that just ended gets a resume in
+      // session-notes.md (HOT layer) — background, never blocks the response.
+      maybeResumePreviousSession(prevSession);
       sendJson(res, 200, { ok: true, sessionId: newSession.id });
     }
     else if (req.method === 'GET' && url.pathname === '/api/sudo') {
@@ -925,10 +1129,18 @@ tick();
       sendJson(res, 200, { ok: true, active: v, value: v });
     }
     else if (req.method === 'GET' && url.pathname === '/api/pick-file') {
-      const mode = url.searchParams.get('mode') === 'folder' ? 'folder' : 'file';
+      const m = url.searchParams.get('mode');
+      const mode = m === 'folder' ? 'folder' : m === 'image' ? 'image' : 'file';
       pickLockPromise = pickLockPromise.then(async () => {
         const r = await pickNativeFile(mode);
-        if (r.path) return sendJson(res, 200, { ok: true, path: r.path });
+        if (r.path) {
+          if (mode === 'image') {
+            const img = readImageAsDataUrl(r.path);
+            if (img.error) return sendJson(res, 200, { ok: false, error: img.error });
+            return sendJson(res, 200, { ok: true, path: r.path, ...img });
+          }
+          return sendJson(res, 200, { ok: true, path: r.path });
+        }
         if (r.cancelled) return sendJson(res, 200, { ok: false, cancelled: true });
         sendJson(res, 503, { error: r.error });
       }).catch(err => sendJson(res, 500, { error: err.message }));
@@ -1120,6 +1332,7 @@ tick();
       agent.loadMessages(msgs);
       sessions.saveActive(msgs);
       broadcast({ type: 'sessionSwitched', sessionId: s.id, messages: msgs.length });
+      refreshCtxChip(); // chip: reflect the conversation we just switched into
       sendJson(res, 200, { ok: true, sessionId: s.id, messages: msgs.length });
     }
     else if (req.method === 'POST' && url.pathname.startsWith('/api/sessions/delete/')) {
@@ -1132,15 +1345,8 @@ tick();
       if (nowActive) agent.loadMessages(visibleMessages(nowActive.messages));
       else agent.reset();
       broadcast({ type: 'sessionDeleted', sessionId: id, activeId: sessions.data.activeId });
+      refreshCtxChip(); // chip: reflect whichever session is now active
       sendJson(res, 200, { ok: true, deleted: id, activeId: sessions.data.activeId });
-    }
-    else if (req.method === 'POST' && url.pathname === '/api/sessions/delete-all') {
-      const removed = sessions.deleteAll();
-      agent.reset();
-      // deleteAll() now always leaves a fresh live session, so broadcast its real id
-      // (the old null left the next conversation unsaved until "New" or a restart).
-      broadcast({ type: 'sessionsCleared', activeId: sessions.data.activeId, removed });
-      sendJson(res, 200, { ok: true, removed, activeId: sessions.data.activeId });
     }
     // ══════════════════════════════════════════════════════════════
     // GET /api/models — Recursive local scan + server loaded model
@@ -1277,7 +1483,7 @@ tick();
         const OFFICIAL_AUTHORS = [
           'Qwen', 'meta-llama', 'meta-models', 'google', 'mistralai',
           'deepseek-ai', 'HuggingFaceTB', 'microsoft', 'nvidia',
-          'stabilityai', 'BAAI', 'THUDM', '01-ai', 'lmstudio-community'
+          'stabilityai', 'BAAI', 'THUDM', '01-ai'
         ];
         const officialSet = new Set(OFFICIAL_AUTHORS.map(a => a.toLowerCase()));
 
@@ -1433,7 +1639,18 @@ tick();
           || modelId.match(/(\d+(?:\.\d+)?)[BbMm](?![a-z])/);
         const params = paramsMatch ? paramsMatch[0].toUpperCase().replace(/\s+/g, '') : '';
 
-        sendJson(res, 200, { id: modelId, name: (data.id || modelId).split('/').pop(), author: modelId.split('/')[0], description: description || 'No description available.', license, params, downloads: data.downloads || 0, likes: data.likes || 0, ggufs, recommended, gated: !!(data.gated), gatedType: data.gated === 'manual' ? 'manual' : (data.gated ? 'auto' : null) });
+        // Fetch full README for the detail pane (LM Studio style)
+        let readme = '';
+        try {
+          const readmeResp = await fetch(`https://huggingface.co/${modelId}/raw/main/README.md`, { signal: AbortSignal.timeout(15000), headers: hfHeaders() });
+          if (readmeResp.ok) {
+            const readmeText = await readmeResp.text();
+            // Strip frontmatter, keep the rest as markdown
+            readme = readmeText.replace(/^---[\s\S]*?---\n?/, '');
+          }
+        } catch {}
+
+        sendJson(res, 200, { id: modelId, name: (data.id || modelId).split('/').pop(), author: modelId.split('/')[0], description: description || 'No description available.', license, params, downloads: data.downloads || 0, likes: data.likes || 0, ggufs, recommended, gated: !!(data.gated), gatedType: data.gated === 'manual' ? 'manual' : (data.gated ? 'auto' : null), readme });
       } catch (err) { sendJson(res, 500, { error: 'Failed to load details: ' + err.message }); }
     }
     // ══════════════════════════════════════════════════════════════
@@ -1470,37 +1687,74 @@ tick();
             .trim();
           const isRealProse = (s) => {
             const clean = stripHtml(s);
-            if (clean.length < 30) return false;
+            if (clean.length < 15) return false; // relaxed: short but valid descriptions are OK
             const letters = (clean.match(/[A-Za-z]/g) || []).length;
-            if (letters / clean.length < 0.60) return false;
+            if (letters / clean.length < 0.50) return false; // relaxed: more tolerant of mixed content
             if (/^\s*#{1,6}\s/.test(s)) return false;
             if (/^\s*\|/.test(s)) return false;
             if (clean.startsWith('```')) return false;
             if (clean.startsWith('/*') || clean.startsWith('*') && clean.includes('*/')) return false;
             if (/\b(border|margin|padding|display|width|height|color|font|background|overflow|position)\s*[:=]/i.test(clean)) return false;
-            if (/\{[^}]*\}/.test(clean) && letters / clean.length < 0.5) return false;
-            if ((clean.match(/https?:\/\//g) || []).length > 2) return false;
+            if (/\{[^}]*\}/.test(clean) && letters / clean.length < 0.4) return false; // relaxed
+            if ((clean.match(/https?:\/\//g) || []).length > 3) return false; // relaxed: allow a few links
             const pipeCount = (clean.match(/\|/g) || []).length;
-            if (pipeCount >= 3) return false;
+            if (pipeCount >= 4) return false; // relaxed: allow a small table
             const boldMatches = (clean.match(/\*\*[^*]+\*\*/g) || []);
-            if (boldMatches.length >= 2 && boldMatches.join('').length / clean.length > 0.4) return false;
+            if (boldMatches.length >= 3 && boldMatches.join('').length / clean.length > 0.5) return false; // relaxed
             return true;
+          };
+
+          // LM Studio style: grab the first meaningful sentence from the README.
+          // stripHtml collapses newlines, so work with the collapsed text directly.
+          const extractFirstSentence = (text) => {
+            // Work on the raw text to preserve paragraph structure.
+            // Strip frontmatter, then find the first real prose paragraph.
+            const body = text.replace(/^---[\s\S]*?---\n?/, '');
+            const paragraphs = body.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean);
+            for (const p of paragraphs) {
+              // Skip markdown headers (they're titles, not descriptions)
+              if (/^#{1,6}\s/.test(p)) continue;
+              const clean = stripHtml(p);
+              if (clean.length < 30) continue;
+              // Skip badge/metadata lines
+              if (/^(Hugging Face|GitHub|License|Model type|Language|License|\|)/i.test(clean)) continue;
+              // Skip lines that are just a repo name
+              if (/^[\w\-\.]+(GGUF|gguf|QAT|qat|it|Instruct)?[\s\-]*$/.test(clean)) continue;
+              // This is a real prose paragraph
+              return clean.slice(0, 300);
+            }
+            // Fallback: first 300 chars of fully cleaned text
+            return stripHtml(text).trim().slice(0, 300);
           };
 
           let description = '';
           const cand = data.cardData?.description || data.cardData?.summary;
-          if (cand && isRealProse(cand)) description = stripHtml(cand).slice(0, 300);
+          if (cand) description = stripHtml(cand).slice(0, 300);
           if (!description) {
             try {
               const md = await fetch(`https://huggingface.co/${modelId}/raw/main/README.md`, { signal: AbortSignal.timeout(10000), headers: hfHeaders() });
               if (md.ok) {
                 const text = await md.text();
                 const body = text.replace(/^---[\s\S]*?---/, '');
-                const paragraphs = body.split(/\n\s*\n/).map(p => p.trim());
-                const found = paragraphs.find(p => p && isRealProse(p) && !p.startsWith('```') && !/^[#*\-|\t<\s]+$/.test(p));
-                if (found) description = stripHtml(found).slice(0, 300);
+                description = extractFirstSentence(body);
               }
             } catch {}
+          }
+          // GGUF repos are often just quantized weights with no model card.
+          // Follow the base_model link to get the real description (LM Studio style).
+          if (!description) {
+            const baseModel = data.cardData?.base_model;
+            const baseId = Array.isArray(baseModel) ? baseModel[0] : (typeof baseModel === 'string' ? baseModel : null);
+            if (baseId) {
+              try {
+                const baseMd = await fetch(`https://huggingface.co/${baseId}/raw/main/README.md`, { signal: AbortSignal.timeout(10000), headers: hfHeaders() });
+                if (baseMd.ok) {
+                  const baseText = await baseMd.text();
+                  const baseBody = baseText.replace(/^---[\s\S]*?---/, '');
+                  description = extractFirstSentence(baseBody);
+                }
+              } catch {}
+            }
           }
 
           // Params from repo name (e.g. 8B, 70B, 0.5B)

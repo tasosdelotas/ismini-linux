@@ -223,7 +223,11 @@ elif [ -n "$BROWSER" ]; then
     # the _NET_WM_ICON property — KDE's taskbar/app-switcher use THIS. We use the
     # single master ismini.png (642x655) as the one icon source; it downscales
     # fine to taskbar size.
-    # --window-size=1200,820 leaves room for the taskbar (typically 40-56px).
+    # --window-size=1440,860 leaves room for the taskbar (typically 40-56px).
+    # 1440 wide (2026-12-02): the launch intro video is 1920x1080 (16:9) and is
+    # fitted with object-fit:cover — at the old 1200-wide window the name zoom
+    # cropped the video's left/right edges. 1440x860 is close enough to 16:9
+    # that the intro shows essentially uncropped on a 1080p screen.
     # Window position: CENTERED on the user's screen. ismini ships to every distro/
     # monitor, so we compute the centered spot from the REAL screen size at launch
     # (not a hard-coded value) — it stays correct on any resolution. Screen size
@@ -232,8 +236,8 @@ elif [ -n "$BROWSER" ]; then
     if [ "$OPEN_MODE" = "progress" ]; then
       WIN_W=440; WIN_H=320   # small progress window (never overridden by saved size)
     else
-      WIN_W=1200
-      WIN_H=820
+      WIN_W=1440
+      WIN_H=860
       # If the user has resized the window and ismini saved it (config.windowSize),
       # re-open at THAT size (still centered below). The UI POSTs /api/window-size on
       # resize/close; web.js persists it into config.json. Read it here with node
