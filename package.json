@@ -1,0 +1,7 @@
+{
+  "name": "ismini",
+  "version": "24.0.0",
+  "type": "module",
+  "private": true,
+  "description": "Standalone local AI agent powered by llama.cpp (Vulkan + CPU fallback) on Linux"
+}

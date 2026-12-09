@@ -1,0 +1,30 @@
+# --- Heavy bundled runtimes (shipped inside the AppImage / by install.sh, not source) ---
+node/
+llama-cpp/
+
+# --- The model (users download via Model Manager) ---
+models/
+
+# --- Private / internal docs — never push to GitHub ---
+BUILD.md
+HANDOFF.md
+BUILD-APPIMAGE.md
+
+# --- Runtime artifacts & local state ---
+memory.md
+memory.md.*
+sessions.json
+conversation.json
+*.log
+ismini.log
+
+# --- AppImage artifacts ---
+*.AppImage
+
+# --- OS / editor noise ---
+.DS_Store
+Thumbs.db
+*.swp
+*~
+__pycache__/
+*.pyc

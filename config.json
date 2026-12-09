@@ -1,0 +1,37 @@
+{
+  "llamaCpp": {
+    "port": 8080,
+    "context": 32768,
+    "reasoning": "off",
+    "parallel": 1
+  },
+  "agent": {
+    "timeoutSeconds": 7200,
+    "contextWindow": 32768,
+    "maxTokens": 32768,
+    "maxTurns": 60,
+    "nudgeIdleMinutes": 5
+  },
+  "tools": {
+    "enabled": [
+      "read",
+      "write",
+      "edit",
+      "delete",
+      "exec",
+      "web_search",
+      "web_fetch",
+      "weather",
+      "memory_add",
+      "memory_search",
+      "memory_delete",
+      "recall",
+      "skills"
+    ],
+    "sudo": true
+  },
+  "windowSize": {
+    "width": 1440,
+    "height": 860
+  }
+}
