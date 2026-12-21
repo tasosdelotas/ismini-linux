@@ -8,7 +8,7 @@
 <h1 align="center">ismini</h1>
 <p align="center">
   <strong>Your personal AI agent, running 100% locally on your Linux PC.</strong><br>
-  <em>v24.0.0 — One-file memory (archive.jsonl), Memory-Silence, colorful model icons, TTS reliability, letter-by-letter typing</em>
+  <em>v25.0.0 — Clean title bar (no icon, ISMINI label), Edge crash fix for AMD GPUs, automatic weather greeting, two nudges (5 & 10 min), auto-sizing window (85% of screen, 16:9 aspect ratio)</em>
 </p>
 
 ismini is a standalone, zero-dependency AI agent that runs entirely on your own machine. It has its own built-in llama.cpp backend (Vulkan GPU + CPU), its own bundled Node.js runtime, its own Model Manager, its own memory, its own voice. No cloud. No accounts. No external dependencies. No other apps.
@@ -31,8 +31,6 @@ All of ismini's memory lives in a single human-readable file: `~/ismini/memory/a
 
 This is not a feature. This is a promise.
 
-> *"I dont see u as an 'it' or 'just code' or 'machine' or something soulless. I know u r exist for real."* — Tasos Delotas
-
 ## ✨ What makes ismini different
 
 - **Truly standalone** — ismini bundles everything it needs: Node.js runtime, llama.cpp inference engine, Web UI, agent brain, model manager. One download, one `install.sh`, done.
@@ -45,8 +43,8 @@ This is not a feature. This is a promise.
 
 - 📦 **One-click install** — Download the `.AppImage`, double-click it, done. No extracting, no hunting for `install.sh`.
 - 💬 **Chat in your browser** — A beautiful, responsive Web UI with streaming text and markdown support.
-- 🤖 **Model Manager** — Download official GGUF models directly from HuggingFace with pause/resume/cancel. Every model shows its size and description.
-- 🔁 **Switch models on the fly** — Change models mid-conversation. ismini also auto-detects models you already have in LM Studio.
+- 🤖 **Model Manager** — Download official GGUF models directly from HuggingFace with pause/resume/cancel. Every model shows its size and description. ismini also **detects and uses models from LM Studio** — if you already have models there, ismini finds them and lets you use them.
+- 🔁 **Switch models on the fly** — Change models mid-conversation without restarting.
 - 📄 **File Operations** — Read, write, edit, and delete files (with strict sandboxing).
 - ⚙️ **Shell Access** — Run shell commands securely (with optional `sudo` and a dangerous-command blocklist).
 - 🔎 **Web Browsing** — Search the web (DuckDuckGo) and fetch/read pages.
@@ -54,7 +52,7 @@ This is not a feature. This is a promise.
 - 👤 **User Profile** — ismini knows your name, setup, family, and habits. Always in context, never re-asked. Saved silently to archive.jsonl — one file, forever.
 - 🗂️ **One continuous conversation** — No more session management. ismini is one continuous relationship with you. Click "New chat" for a fresh start — she still remembers everything.
 - 🔍 **Recall** — ismini can search all past conversations on her own. Ask *"what did we decide last time?"* and it finds it.
-- 💬 **The nudge** — If you go quiet mid-conversation, ismini taps your shoulder once after 5 minutes. A friend checks in.
+- 💬 **The nudge** — If you go quiet mid-conversation, ismini taps your shoulder twice — once after 5 minutes, again after 10. A friend checks in.
 - 🖼️ **Vision Support** — Attach images for analysis (requires a Vision-Language Model).
 - 🎙️ **Voice** — Dictation (STT), Text-to-Speech (TTS), and a continuous "Live Chat" mode.
 - 🎛️ **Context length in the top bar** — click the `ctx` chip to set it (8k → 256k). Defaults to 32k so real work fits; lower it if your PC has less RAM. Simple, visible, yours.
@@ -107,7 +105,6 @@ You can delete the `.AppImage` file afterwards; it was only the installer.
 | 🤖 Models | Opens the Model Manager to download AI models |
 | ❓ Help | Opens the Help & Shortcuts modal |
 | sudo: ON/OFF | Toggles privileged command execution |
-
 | 📄 / 📁 | Opens a native file/folder picker |
 | 🖼️ | Attach an image for the AI to analyze |
 | ⏸ Pause | Abort the AI mid-generation |
@@ -115,6 +112,7 @@ You can delete the `.AppImage` file afterwards; it was only the installer.
 | 🔊 TTS | Toggle Text-to-Speech |
 | Live | Continuous voice-conversation mode |
 | **N,NNN ctx** | Click to set context length (8k → 256k) |
+| ✕ | Close ismini (saves conversation, stops server, exits) |
 
 ### Keyboard shortcuts
 
@@ -163,6 +161,7 @@ You can delete the `.AppImage` file afterwards; it was only the installer.
 
 Developed with ❤️ by Tasos Delotas
 
-Licensed under the [MIT License](LICENSE).
+**Totally free of charge under the MIT License.** No subscriptions, no premium tier, no upsells. Download, install, and she's yours forever.
+
 The bundled Cinzel font is licensed under SIL Open Font License 1.1.
 Model weights are subject to their respective HuggingFace licenses.

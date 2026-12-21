@@ -1,6 +1,6 @@
 // weather.js — Current weather via Open-Meteo (free, no API key, no account).
 // Geocodes a place name → lat/lon, then fetches current conditions.
-// Returns a short one-liner: "Rainy, 18°C in Afantou."
+// Returns a short one-liner: "Rainy, 18°C in Athens."
 
 const GEO_URL = 'https://geocoding-api.open-meteo.com/v1/search';
 const FCST_URL = 'https://api.open-meteo.com/v1/forecast';
@@ -54,8 +54,8 @@ function pickBest(results, loc) {
 
 /**
  * Get current weather for a place name.
- * @param {string} location - e.g. "Afantou, Rhodes, Greece"
- * @returns {Promise<string>} e.g. "Rainy, 18°C in Afantou, Rhodes, Greece."
+ * @param {string} location - e.g. "Athens, Greece"
+ * @returns {Promise<string>} e.g. "Rainy, 18°C in Athens, Greece."
  */
 export async function weather(location) {
   // String() so a non-string arg ({"location":123}) can't throw on .trim and kill the turn.

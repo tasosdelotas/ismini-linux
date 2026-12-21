@@ -10,14 +10,10 @@
      which means onerror= would NOT be blocked here, so escaping is the primary
      defense. The CSP still blocks remote code / forms / frame access. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://huggingface.co; connect-src 'self' https://huggingface.co https://*.huggingface.co; object-src 'none'; base-uri 'self'; form-action 'self'">
-<title>ismini</title>
-<!-- Title-bar / tab favicon. Chromium renders the title-bar icon from the FIRST
-     favicon link; the multi-resolution favicon.ico (16–256) is the single source of
-     truth, and a LARGER source renders BIGGER (and crisper) in the slot. This is ONLY
-     the web-page favicon — the TASKBAR/window icon is separate (ismini.png via
-     --app-icon in the launcher). Bumping ?v forces a fresh fetch so the title bar
-     shows the new icon, not a cached one. -->
-<link rel="icon" href="/favicon.ico?v=21">
+<title>ISMINI</title>
+<!-- Transparent favicon: prevents Edge from showing a generic globe icon in the title bar.
+     The title bar shows only the "ismini" label, no icon. -->
+<link rel="icon" href="/transparent.png?v=1">
 <link rel="apple-touch-icon" sizes="180x180" href="/ismini-avatar.png?v=21">
 <style>
   /* Paint the real browser WINDOW (title bar + borders + area behind the app)
@@ -116,6 +112,7 @@
   :focus-visible { outline: 2px solid rgba(88, 166, 255, .6); outline-offset: 2px; border-radius: 4px; }
   header { display: flex; align-items: center; gap: 8px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
   header > * { flex-shrink: 0; }
+  .header-favicon { width: 28px; height: 28px; border-radius: 6px; object-fit: contain; flex-shrink: 0; }
   .logo { font: 700 15px/1 'Cinzel', var(--mono); letter-spacing: .14em; color: var(--warn); }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--err); box-shadow: 0 0 8px currentColor; transition: background .3s; }
   .dot.on { background: var(--user); }
@@ -129,6 +126,8 @@
   #newBtn:hover:not(:disabled) { background: rgba(88,166,255,.22); }
   #updateBtn { background: rgba(88,166,255,.12); border-color: rgba(88,166,255,.4); color: var(--model); font-weight: 600; }
   #updateBtn:hover:not(:disabled) { background: rgba(88,166,255,.22); }
+  .close-btn { background: var(--err); border: 1px solid var(--err); color: #fff; font-size: 16px; width: 32px; height: 32px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; line-height: 1; flex-shrink: 0; }
+  .close-btn:hover { background: #ff6b6b; border-color: #ff6b6b; color: #fff; }
   button { font: 13px/1 inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; cursor: pointer; transition: border-color .15s, background .15s; }
   button:hover { border-color: var(--dim); }
   button:disabled { opacity: .45; cursor: default; }
@@ -393,6 +392,7 @@
 </head>
 <body>
   <header>
+    <img class="header-favicon" src="/ismini-avatar.png?v=21" alt="ismini" width="28" height="28">
     <span class="dot" id="dot"></span>
     <span class="logo">ISMINI</span>
     <span id="modelBadge" title="model endpoint">…</span>
@@ -444,6 +444,7 @@
     </div>
     <button id="newBtn" title="New chat">New chat</button>
     <button id="updateBtn" title="Check for updates">Update</button>
+    <button id="closeBtn" class="close-btn" title="Close ismini">✕</button>
     <div class="mm-progress-chip" id="dockProgress" hidden>
       <div class="mm-progress-label">
         <span class="mm-prog-name" id="dockProgressLabel">Downloading…</span>
@@ -582,7 +583,8 @@
           <div class="help-row"><span class="help-key">Files</span><span class="help-desc">Read, write, edit, and delete files — limited to your home folder and workspace. Sensitive paths are blocked.</span></div>
           <div class="help-row"><span class="help-key">Shell</span><span class="help-desc">Run shell commands. Destructive or dangerous commands ask you to confirm first.</span></div>
           <div class="help-row"><span class="help-key">Web</span><span class="help-desc">Search the web and read pages for up-to-date answers.</span></div>
-          <div class="help-row"><span class="help-key">Memory</span><span class="help-desc">Say <em>“remember this”</em> and ismini saves the fact to recall it in future sessions.</span></div>
+          <div class="help-row"><span class="help-key">Weather</span><span class="help-desc">ismini checks the local weather for your location automatically — she greets you with the current conditions and temperature every session.</span></div>
+          <div class="help-row"><span class="help-key">Memory</span><span class="help-desc">ismini automatically remembers everything you share — your name, family, preferences, projects, and more. She recalls it naturally in future sessions, no action needed from you.</span></div>
         </div>
 
         <div class="help-section">
@@ -594,6 +596,7 @@
           <div class="help-row"><span class="help-key">ismini seems stuck</span><span class="help-desc">Hit <strong>⏸ Pause</strong> to stop the current answer, then type a new instruction. If that doesn't help, close the window and re-launch ismini.</span></div>
           <div class="help-row"><span class="help-key">Voice (TTS) is quiet/absent</span><span class="help-desc">ismini uses your <strong>browser's built-in speech</strong>. Make sure your system volume is up and the 🔊 TTS button in the header is ON. Microsoft Edge has the best voices.</span></div>
           <div class="help-row"><span class="help-key">Update broke something</span><span class="help-desc">Your old config is backed up to <code>config.json.bak</code>. To restore it: <code>cp config.json.bak config.json</code> in your ismini folder, then re-launch. Your chats and memory are never touched by updates.</span></div>
+
         </div>
 
         <div class="help-section">
@@ -1447,6 +1450,24 @@ import { createLiveResponseTracker } from "/live-tts.js";
   }
   updateBtn.addEventListener("click", checkForUpdates);
 
+  // ── Close button: shut down ismini properly ──
+  const closeBtn = $("closeBtn");
+  closeBtn.addEventListener("click", async () => {
+    if (!confirm("Close ismini? Your conversation will be saved.")) return;
+    closeBtn.disabled = true;
+    closeBtn.textContent = "…";
+    try {
+      await fetch("/api/shutdown", { method: "POST" });
+    } catch { /* server may already be gone */ }
+    // Try to close the window. In --app mode this usually works.
+    // If it doesn't, the server shutdown endpoint also kills the browser process.
+    try { window.close(); } catch {}
+    // Fallback: if window.close() didn't work, show a message
+    setTimeout(() => {
+      document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:var(--dim);font:15px/1.5 var(--mono)">ismini is closed. You can close this tab.</div>';
+    }, 500);
+  });
+
   const themeBtns = { papyrus: $("themePapyrus"), stars: $("themeStars"), marble: $("themeMarble") };
   function curThemeName() {
     const t = document.documentElement.getAttribute("data-theme");
@@ -1856,7 +1877,7 @@ import { createLiveResponseTracker } from "/live-tts.js";
     // auto-stops and sends. 900ms was too short — natural mid-sentence pauses (e.g.
     // after a name) cut the user off and sent incomplete messages. 1800ms tolerates
     // a real pause without making the mic feel dead when speech actually finished.
-    const VAD_TIMEOUT = 1800;
+    const VAD_TIMEOUT = 3000;
     // TTS audit #4: the old fixed 3000ms settle made the user wait 3 full seconds of
     // silence after SHORT replies ("Okay.") before the mic reopened. Now: a short base
     // delay + poll speechSynthesis.speaking until it's actually done (tryOpenMic already
@@ -1982,6 +2003,17 @@ import { createLiveResponseTracker } from "/live-tts.js";
 
   function textForSpeech(raw) {
     let t = String(raw);
+    // Strip tool-call markup (safety net — agent.js stripper should catch these first)
+    t = t.replace(/<\/?function[^>]*>/gi, " ");
+    t = t.replace(/<\/?parameter[^>]*>/gi, " ");
+    t = t.replace(/<\/?tool_call[^>]*>/gi, " ");
+    t = t.replace(/<\/?tool_result[^>]*>/gi, " ");
+    t = t.replace(/<\/?invoke[^>]*>/gi, " ");
+    t = t.replace(/<\/?return[^>]*>/gi, " ");
+    t = t.replace(/<\/?result[^>]*>/gi, " ");
+    t = t.replace(/<\/?output[^>]*>/gi, " ");
+    t = t.replace(/<\/?input[^>]*>/gi, " ");
+    t = t.replace(/antml:(?:invoke|function|parameter|content|return|result|output|input|tool|call)/gi, " ");
     t = t.replace(/\p{Extended_Pictographic}/gu, "");
     t = t.replace(/[\u{1F3FB}-\u{1F3FF}\u{FE0F}\u{200D}]/gu, "");
     t = t.replace(/[\u{1F1E6}-\u{1F1FF}]/gu, "");  // regional indicator symbols (flag emojis)
@@ -2115,28 +2147,16 @@ import { createLiveResponseTracker } from "/live-tts.js";
     if (saved && voices.some((v) => v.name === saved)) {
       ttsVoiceSel.value = saved;
     } else if (!saved) {
-      // No saved voice yet (fresh install). Don't rely on sort order — that puts
-      // whatever lang code sorts first at the top (e.g. an online af-ZA "African"
-      // voice), which is what made a clean install speak with a non-English voice.
-      // Default to a FEMALE English voice: prefer a local en-GB female, then any
-      // local en female, then any en-GB female, then any en female — and only if NO
-      // female match exists, fall back to the best English voice regardless of gender.
-      // The Web Speech API doesn't expose gender, so we match common female/male name
-      // tokens. An explicit user choice (saved) always wins above.
-      const FEMALE = /female|woman|zira|samantha|karen|aria|jenny|libby|sonia|natasha|catherine|serena|victoria|kate|emma|olivia|hazel|joy|tessa|salli|allison|ava|joanna|amy|aria|veena|kendra|kimberly|ivy|nicky|clara|aria/i;
-      const MALE = /male|man|david|mark|george|james|ryan|guy|thomas|brian|alex|fred|oliver|william|arthur/i;
-      const isEn = (v) => /^en/i.test(v.lang);
-      const fem = (v) => FEMALE.test(v.name) && !MALE.test(v.name);
+      // No saved voice yet (fresh install). Lock to Ava Multilingual Online (Natural)
+      // — Microsoft Edge's most human-like neural voice. Fall back through other
+      // Ava variants, then female English voices, then any English voice.
       const pick =
-        voices.find((v) => v.lang === "en-GB" && v.localService && fem(v)) ||
-        voices.find((v) => isEn(v) && v.localService && fem(v)) ||
-        voices.find((v) => v.lang === "en-GB" && fem(v)) ||
-        voices.find((v) => isEn(v) && fem(v)) ||
-        // No female English voice available — fall back to best English (any gender).
-        voices.find((v) => v.lang === "en-GB" && v.localService) ||
-        voices.find((v) => isEn(v) && v.localService) ||
-        voices.find((v) => v.lang === "en-GB") ||
-        voices.find((v) => isEn(v)) || null;
+        voices.find((v) => /Ava Multilingual Online \(Natural\)/i.test(v.name)) ||
+        voices.find((v) => /Ava Multilingual/i.test(v.name)) ||
+        voices.find((v) => /Ava/i.test(v.name)) ||
+        // Fallback: female English voice
+        voices.find((v) => /female|woman|aria|jenny|libby|sonia|natasha|catherine|serena|victoria|kate|emma|olivia|hazel|joy|tessa|salli|allison|joanna|amy|veena|kendra|kimberly|ivy|nicky|clara/i.test(v.name) && /^en/i.test(v.lang)) ||
+        voices.find((v) => /^en/i.test(v.lang)) || null;
       if (pick) {
         ttsVoiceSel.value = pick.name;
         try { localStorage.setItem("ismini-tts-voice", pick.name); } catch {}

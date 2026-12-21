@@ -808,14 +808,33 @@ async function toolRecall(args, memory) {
     const fmt = (t) => (t.length > 400 ? t.slice(0, 400) + ' …' : t);
     const parts = [];
     for (const m of results) {
-      const d = m.timestamp ? m.timestamp.slice(0, 10) : '?';
+      const ago = recallTimeAgo(m.timestamp);
       const tags = m.tags && m.tags.length ? ` (${m.tags.join(', ')})` : '';
-      parts.push(`[${d}]${tags} ${fmt(m.content)}`);
+      parts.push(`[${ago}]${tags} ${fmt(m.content)}`);
     }
     const more = all.length > results.length ? ` (${all.length} matched in total — showing top ${results.length})` : '';
     return `"${q}" matched ${all.length} memor${all.length === 1 ? 'y' : 'ies'}${more}.\n\n` + parts.join('\n') +
       '\n\n(These are the top matches for ONE keyword. If the user asked about a whole topic or "everything I told you", run recall again for each sub-topic and combine the results before answering.)';
   } catch (err) { return `Recall error: ${err.message}`; }
+}
+
+// Human-friendly time ago for recall results (same logic as web.js but local to agent.js)
+function recallTimeAgo(isoStr) {
+  if (!isoStr) return 'recently';
+  const then = new Date(isoStr);
+  const now = new Date();
+  const diffMs = now - then;
+  const diffMins = Math.floor(diffMs / 60000);
+  const diffHrs = Math.floor(diffMs / 3600000);
+  const diffDays = Math.floor(diffMs / 86400000);
+  if (diffMins < 60) return diffMins <= 1 ? 'just now' : `${diffMins}m ago`;
+  if (diffHrs < 24) return diffHrs === 1 ? '1h ago' : `${diffHrs}h ago`;
+  if (diffDays === 1) return 'yesterday';
+  if (diffDays < 7) return `${diffDays}d ago`;
+  if (diffDays < 14) return 'last week';
+  if (diffDays < 30) return `${Math.floor(diffDays / 7)}w ago`;
+  if (diffDays < 60) return 'last month';
+  return `${Math.floor(diffDays / 30)}mo ago`;
 }
 
 async function toolMemoryDelete(args, memory) {
@@ -1871,6 +1890,14 @@ export class Agent {
         }
       }
       // No shrinkable tool result left — drop the largest non-anchor message.
+      // FIX (2026-12-12): protect the NEWEST tool result from being dropped.
+      // The archive.jsonl read (4.8KB ≈ 2183 tokens) was under maxSingleTok, so
+      // the shrink path above never fired. The drop path killed it entirely — the
+      // model saw the [read …] header in the UI but the message was gone from
+      // context. She re-read it. Loop forever. Now: if the drop candidate IS the
+      // newest tool result and it fits under maxSingleTok, stub it instead of
+      // dropping — preserving the header + 800-char tail so the model always
+      // sees *something* from its most recent action.
       let dropIdx = -1, dropCost = 0;
       for (let i = 0; i < kept.length; i++) {
         const m = kept[i];
@@ -1879,6 +1906,22 @@ export class Agent {
         if (c > dropCost) { dropCost = c; dropIdx = i; }
       }
       if (dropIdx === -1) break; // only the anchor remains — send as-is
+      // Protect the newest tool result: stub instead of drop.
+      let newestToolIdx = -1;
+      for (let i = kept.length - 1; i >= 0; i--) {
+        if (kept[i].role === 'tool' && typeof kept[i].content === 'string') { newestToolIdx = i; break; }
+      }
+      if (newestToolIdx >= 0 && dropIdx === newestToolIdx && tok(kept[newestToolIdx]) <= maxSingleTok) {
+        const m = kept[newestToolIdx];
+        const stub = makeStub(m);
+        const newTok = tok({ ...m, content: stub });
+        if (newTok < dropCost) {
+          kept[newestToolIdx] = { ...m, content: stub };
+          used = Math.max(0, used - (dropCost - newTok));
+          if (used <= budget) break;
+          continue;
+        }
+      }
       kept.splice(dropIdx, 1);
       used = Math.max(0, used - dropCost);
       if (used <= budget) break;
@@ -2098,7 +2141,7 @@ export class Agent {
             }
             const delta = parsed.choices?.[0]?.delta;
             if (!delta) continue;
-            if (delta.content) cleanOnChunk(delta.content); // immediate streaming, no line buffering
+            if (delta.content) toolStripper.push(delta.content); // route through stripper to drop tool-call markup
             if (delta.tool_calls && delta.tool_calls.length > 0) {
               hasToolCall = true;
               for (const tc of delta.tool_calls) {

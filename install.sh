@@ -199,6 +199,7 @@ EOF
     update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
     echo "App menu entry installed."
   fi
+
 }
 
 # ── Prerequisite: ismini's OWN bundled Node (18+) — no system Node is used ──
@@ -445,10 +446,16 @@ if [ "$DIR" != "$DEST" ]; then
 
   echo "Done. Start ismini with: $DEST/ismini"
 
+  # Show a visible confirmation dialog (kdialog/zenity) + notification
+  if command -v kdialog >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    kdialog --passivepopup "ismini has been installed successfully!\nClick the ismini icon to start." 10 --title "ismini Installation" --icon "$DEST/ismini.png" 2>/dev/null || true
+  elif command -v zenity >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    zenity --info --title="ismini Installation" --text="ismini has been installed successfully!\nClick the ismini icon to start." --width=350 2>/dev/null || true
+  fi
   if command -v notify-send >/dev/null 2>&1; then
     notify-send "ismini Installation Complete" \
                 "ismini has been installed successfully! Click the ismini icon to start." \
-                ${ICON_PATH:+--icon="$ICON_PATH"}
+                --icon="$DEST/ismini.png" 2>/dev/null || true
   fi
   exit 0
 fi
@@ -459,8 +466,14 @@ register_desktop_entries "$DEST"
 
 echo "Done. Start ismini with: $DIR/ismini"
 
+# Show a visible confirmation dialog (kdialog/zenity) + notification
+if command -v kdialog >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+  kdialog --passivepopup "ismini has been installed successfully!\nClick the ismini icon to start." 10 --title "ismini Installation" --icon "$DEST/ismini.png" 2>/dev/null || true
+elif command -v zenity >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+  zenity --info --title="ismini Installation" --text="ismini has been installed successfully!\nClick the ismini icon to start." --width=350 2>/dev/null || true
+fi
 if command -v notify-send >/dev/null 2>&1; then
   notify-send "ismini Installation Complete" \
               "ismini has been installed successfully! Click the ismini icon to start." \
-              ${ICON_PATH:+--icon="$ICON_PATH"}
+              --icon="$DEST/ismini.png" 2>/dev/null || true
 fi

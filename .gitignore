@@ -9,6 +9,7 @@ models/
 BUILD.md
 HANDOFF.md
 BUILD-APPIMAGE.md
+CHANGELOG.md
 
 # --- Runtime artifacts & local state ---
 memory.md

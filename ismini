@@ -236,8 +236,8 @@ elif [ -n "$BROWSER" ]; then
     if [ "$OPEN_MODE" = "progress" ]; then
       WIN_W=440; WIN_H=320   # small progress window (never overridden by saved size)
     else
-      WIN_W=1440
-      WIN_H=860
+      WIN_W=1280
+      WIN_H=720
       # If the user has resized the window and ismini saved it (config.windowSize),
       # re-open at THAT size (still centered below). The UI POSTs /api/window-size on
       # resize/close; web.js persists it into config.json. Read it here with node
@@ -275,6 +275,31 @@ elif [ -n "$BROWSER" ]; then
       if [ -n "$DIM" ]; then SCREEN_W="${DIM%x*}"; SCREEN_H="${DIM#*x}"; fi
     fi
     if [ -n "$SCREEN_W" ] && [ -n "$SCREEN_H" ] && [ "$SCREEN_W" -ge 1 ] 2>/dev/null && [ "$SCREEN_H" -ge 1 ] 2>/dev/null; then
+      # Window size: ~half the screen (70% of each dimension), maintaining 16:9 aspect ratio.
+      # This ensures the window feels comfortable on any monitor — not too big, not too small.
+      # Leave 60px margin for taskbar/margins.
+      MAX_W=$((SCREEN_W - 60)); [ "$MAX_W" -lt 400 ] && MAX_W=400
+      MAX_H=$((SCREEN_H - 60)); [ "$MAX_H" -lt 300 ] && MAX_H=300
+      # Target: 85% of available space (comfortable size, not too small)
+      TARGET_W=$((MAX_W * 85 / 100))
+      TARGET_H=$((MAX_H * 85 / 100))
+      # Calculate 16:9 dimensions that fit within TARGET_W x TARGET_H
+      # For 16:9: height = width * 9/16, or width = height * 16/9
+      H_FROM_W=$((TARGET_W * 9 / 16))  # height if we use full target width
+      W_FROM_H=$((TARGET_H * 16 / 9))  # width if we use full target height
+      # Use the smaller dimension to ensure both fit
+      if [ "$H_FROM_W" -le "$TARGET_H" ]; then
+        # Width-constrained: use full target width, calculate height
+        WIN_W="$TARGET_W"
+        WIN_H="$H_FROM_W"
+      else
+        # Height-constrained: use full target height, calculate width
+        WIN_H="$TARGET_H"
+        WIN_W="$W_FROM_H"
+      fi
+      # Ensure minimum size (don't go below 800x450)
+      [ "$WIN_W" -lt 800 ] && WIN_W=800
+      [ "$WIN_H" -lt 450 ] && WIN_H=450
       # Center on the primary monitor (offset by its position in the virtual screen).
       WIN_X=$(( ${MON_X:-0} + (SCREEN_W - WIN_W) / 2 )); [ "$WIN_X" -lt 0 ] && WIN_X=0
       WIN_Y=$(( ${MON_Y:-0} + (SCREEN_H - WIN_H) / 2 )); [ "$WIN_Y" -lt 0 ] && WIN_Y=0
@@ -314,6 +339,11 @@ elif [ -n "$BROWSER" ]; then
     # ${DISPLAY:-} — an unset DISPLAY (Wayland-only session) must not abort the
     # launcher under set -u AFTER the server has already started.
     if [ -n "${DISPLAY:-}" ]; then OZONE_ARGS="--ozone-platform=x11"; fi
+    # Block Vulkan ICD loading for Edge's background AI service (OnDeviceModelService)
+    # which crashes in libvulkan_radeon.so on some AMD GPUs. Setting VK_ICD_FILENAMES
+    # to an empty value tells the Vulkan loader "no drivers available" so it fails
+    # gracefully instead of segfaulting. Only affects ismini's Edge instance.
+    export VK_ICD_FILENAMES=""
     # shellcheck disable=SC2086
     "$BROWSER" \
       --user-data-dir="$PROFILE_DIR" \
@@ -321,7 +351,8 @@ elif [ -n "$BROWSER" ]; then
       --no-first-run \
       --no-default-browser-check \
       --no-service-autorun \
-      --disable-features=Translate,MediaRouter \
+      --disable-features=Translate,MediaRouter,OnDeviceModelService \
+      --disable-vulkan \
       --class=ismini \
       $APP_ICON_ARGS \
       $OZONE_ARGS \

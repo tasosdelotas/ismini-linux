@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Agent, killActiveChild } from './agent.js';
 import { MemoryManager } from './memory/memory-manager.js';
+import { summarizeTurn } from './memory/summarizer.js';
 import { MAX_SEND_BODY_BYTES, validateImageAttachment } from './image-input.js';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
@@ -222,6 +223,52 @@ function readGreetState() {
 function markGreeted() {
   try { writeFileSync(STATE_FILE, JSON.stringify({ lastGreeted: todayStr() }, null, 2) + '\n', { mode: 0o600 }); } catch {}
 }
+
+// ── Proactive recall: grab 1-2 recent non-profile memories for the greeting ──
+// Returns a short hint like "[MEMORY HINT] Yesterday you told me about your
+// motorbike ride. Mention it naturally in your greeting." or empty string.
+function getProactiveHint() {
+  try {
+    if (!memory) return '';
+    const all = memory.getAll(50);
+    if (!all.length) return '';
+    const today = todayStr();
+    // Find memories from PREVIOUS days (not today), importance >= 5, type != 'fact'
+    // (facts are already in the profile — we want conversational/emotional memories)
+    const candidates = all.filter(e => {
+      const day = (e.timestamp || '').split('T')[0];
+      return day && day !== today && (e.importance || 0) >= 5;
+    });
+    if (!candidates.length) return '';
+    // Pick the most recent one
+    const pick = candidates[candidates.length - 1];
+    if (!pick || !pick.content) return '';
+    const ago = humanTimeAgo(pick.timestamp);
+    // Trim content to ~80 chars for the hint
+    const short = pick.content.length > 80 ? pick.content.slice(0, 77) + '...' : pick.content;
+    return ` [MEMORY HINT] ${ago} the user shared: "${short}" — mention it naturally in your greeting (one sentence, like a friend who remembers). Do NOT say "I have a memory hint" or announce it — just weave it in.`;
+  } catch { return ''; }
+}
+
+// Human-friendly time ago: "2 hours ago", "yesterday", "3 days ago", "last week", "2 weeks ago"
+function humanTimeAgo(isoStr) {
+  if (!isoStr) return 'recently';
+  const then = new Date(isoStr);
+  const now = new Date();
+  const diffMs = now - then;
+  const diffMins = Math.floor(diffMs / 60000);
+  const diffHrs = Math.floor(diffMs / 3600000);
+  const diffDays = Math.floor(diffMs / 86400000);
+  if (diffMins < 60) return diffMins <= 1 ? 'just now' : `${diffMins} minutes ago`;
+  if (diffHrs < 24) return diffHrs === 1 ? 'an hour ago' : `${diffHrs} hours ago`;
+  if (diffDays === 1) return 'yesterday';
+  if (diffDays < 7) return `${diffDays} days ago`;
+  if (diffDays < 14) return 'last week';
+  if (diffDays < 30) return `${Math.floor(diffDays / 7)} weeks ago`;
+  if (diffDays < 60) return 'last month';
+  return `${Math.floor(diffDays / 30)} months ago`;
+}
+
 // Detect a greeting message (hi/hello/… across a few languages).
 const GREET_RE = /^(hi|hiya|hey|hello|yo|howdy|good\s+(morning|afternoon|evening|day)|greetings|salam|salut|ciao|hallo|hej|γεια|γειά|yassas|yá\s?sou|ahlan|مرحبا|你好|안녕|xin\s?chao|olá|ola|bom\s?dia|buenos\s?días|buenas|bonjour|guten\s?tag|merhaba|selam|namaste|sawasdee|konnichiwa|こんにちは|안녕하세요|zdravstvuyte|привет|hei)/i;
 function isGreeting(text) {
@@ -493,13 +540,15 @@ setInterval(refreshCtxChip, 60000).unref(); // slow catch-all: self-corrects any
 setInterval(saveCurrentConversation, 30000).unref(); // every 30 seconds
 
 // ── The nudge (ismini's quiet-check) ───────────────────────────────────────
-// If the user goes quiet mid-conversation, ismini taps their shoulder ONCE:
-// a short, warm line on her own initiative. Rules: one nudge per silence,
-// never after a goodbye, only while a tab is open and the model is ready.
+// If the user goes quiet mid-conversation, ismini taps their shoulder TWICE:
+// first at 5 minutes, second at 10 minutes (5 min after the first). Rules:
+// two nudges per silence, never after a goodbye, only while a tab is open
+// and the model is ready.
 const NUDGE_IDLE_MS = (Number(config.agent?.nudgeIdleMinutes) || 5) * 60 * 1000;
+const NUDGE_SECOND_MS = NUDGE_IDLE_MS * 2; // second nudge at 2x the idle time (10 min)
 let lastUserMessageAt = Date.now();
 let nudgePending = false;
-let nudgedSinceLastUserMsg = false; // one nudge per silence — no double-texting
+let nudgeCount = 0; // 0 = no nudge yet, 1 = first nudge sent, 2 = both sent
 
 const GOODBYE_RE = /\b(bye|goodbye|see (you|ya) (later|tomorrow)|good ?night|cya|g2g|im (off|out|going) now|i should go|have to go|got to go|me afw)\b/i;
 
@@ -514,19 +563,26 @@ function conversationIsOpen() {
 }
 
 function maybeNudge() {
-  if (busy || nudgePending || nudgedSinceLastUserMsg) return;
+  if (busy || nudgePending) return;
+  if (nudgeCount >= 2) return; // both nudges already sent
   if (clients.size === 0) return; // no one watching — don't burn tokens into the void
-  if (Date.now() - lastUserMessageAt < NUDGE_IDLE_MS) return;
+  const elapsed = Date.now() - lastUserMessageAt;
+  // First nudge at NUDGE_IDLE_MS, second at NUDGE_SECOND_MS
+  if (nudgeCount === 0 && elapsed < NUDGE_IDLE_MS) return;
+  if (nudgeCount === 1 && elapsed < NUDGE_SECOND_MS) return;
   if (!conversationIsOpen()) return;
   const b = backend;
   if (!b || b.state !== 'ready') return;
   nudgePending = true;
-  nudgedSinceLastUserMsg = true; // the one-and-only — even if this turn fails, we don't retry
-  console.log('[ismini] user has been quiet a while — nudging once');
-  runTurn(
-    '',
-    '[NUDGE — your own initiative, not a reply to anything] The user has gone quiet for a few minutes in the middle of our conversation. Tap their shoulder ONCE: one short, warm line (1-2 sentences max), playful, zero guilt-tripping, ideally tied to what we were just talking about. If you have nothing useful to add, just say you are still here. Do not ask them to confirm anything or start a new topic.'
-  ).catch(err => console.error('[ismini] nudge turn failed:', err?.message || err));
+  nudgeCount++;
+  const isSecond = nudgeCount === 2;
+  console.log(`[ismini] user has been quiet — nudging (${isSecond ? 'second' : 'first'} time)`);
+  const prompt = isSecond
+    ? '[NUDGE 2 — your own initiative, not a reply to anything] The user has been quiet for a while now (about 10 minutes). You already nudged them once a few minutes ago. This is your second and final tap: one short, warm line (1-2 sentences max), gentle, zero guilt-tripping. Let them know you are still here, but keep it light — do not ask them to confirm anything or start a new topic. If you have nothing useful to add, just say you are still around.'
+    : '[NUDGE — your own initiative, not a reply to anything] The user has gone quiet for a few minutes in the middle of our conversation. Tap their shoulder ONCE: one short, warm line (1-2 sentences max), playful, zero guilt-tripping, ideally tied to what we were just talking about. If you have nothing useful to add, just say you are still here. Do not ask them to confirm anything or start a new topic.';
+  runTurn('', prompt)
+    .catch(err => console.error('[ismini] nudge turn failed:', err?.message || err))
+    .finally(() => { nudgePending = false; });
 }
 
 setInterval(maybeNudge, 30 * 1000).unref();
@@ -580,6 +636,51 @@ async function runTurn(text, greetingNote) {
       // system messages, so the model never saw the note.
       await agent.run(text, greetingNote);
       console.log(`[turn] ok in ${((Date.now() - turnStart) / 1000).toFixed(1)}s`);
+
+      // ── Memory Forever safety net (background, zero latency) ──
+      // Runs AFTER ismini's response. Catches durable facts she MISSED
+      // to save via memory_add. She remains the primary memory keeper;
+      // this is the silent safety net. Fire-and-forget — never blocks the turn.
+      //
+      // We pass BOTH the user's message AND ismini's response so the summarizer
+      // can extract findings from both sides of the conversation. During long
+      // investigations, critical discoveries are often in ismini's responses,
+      // not just the user's messages.
+      if (!paused) {
+        const baseUrl = `http://localhost:${config.llamaCpp?.port || 8080}`;
+        
+        // Extract ismini's last response from the conversation
+        const lastAssistant = [...agent.messages].reverse().find(m => m.role === 'assistant' && m.content);
+        const assistantResponse = lastAssistant?.content || '';
+        
+        // Combine user message + assistant response for extraction
+        const combinedText = assistantResponse 
+          ? `User: ${text}\n\nIsmini: ${assistantResponse}` 
+          : text;
+        
+        summarizeTurn(combinedText, memory, async (prompt, opts) => {
+          // Cheap LLM call for fact extraction — same server, no tools.
+          const resp = await fetch(`${baseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              messages: [{ role: 'user', content: prompt }],
+              stream: false,
+              temperature: opts.temperature ?? 0.1,
+              max_tokens: opts.maxTokens ?? 400,
+            }),
+          });
+          if (!resp.ok) return '';
+          const j = await resp.json();
+          return j.choices?.[0]?.message?.content || '';
+        }).then(result => {
+          if (result.saved > 0) {
+            console.log(`[summarizer] saved ${result.saved} fact(s) from turn`);
+          }
+        }).catch(e => {
+          console.error(`[summarizer] error: ${e.message}`);
+        });
+      }
     } catch (err) {
       if (err.name === 'AbortError') { paused = true; broadcast({ type: 'paused' }); }
       else { console.error(`[turn] FAILED:\n${err?.stack || err}`); broadcast({ type: 'error', text: err?.message || String(err) }); }
@@ -693,6 +794,7 @@ const STATIC_ASSETS = {
   meander: cacheFile(join(__dirname, 'web', 'transpmeander.png')),
   cogito: cacheFile(join(__dirname, 'web', 'Cogito,ergo sum.jpeg')),
   bgJpg: cacheFile(join(__dirname, 'web', 'bg.jpg')),
+  transparent: cacheFile(join(__dirname, 'web', 'transparent.png')),
 };
 
 const activeDownloads = new Map();
@@ -818,6 +920,11 @@ tick();
       res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'image/jpeg', 'cache-control': 'no-cache', 'content-length': STATIC_ASSETS.cogito.length });
       res.end(STATIC_ASSETS.cogito);
     }
+    else if (req.method === 'GET' && url.pathname === '/transparent.png') {
+      if (!STATIC_ASSETS.transparent) return sendJson(res, 404, { error: 'not found' });
+      res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'image/png', 'cache-control': 'no-cache', 'content-length': STATIC_ASSETS.transparent.length });
+      res.end(STATIC_ASSETS.transparent);
+    }
     else if (req.method === 'GET' && url.pathname.startsWith('/icons/')) {
       // Model-family logos (model manager). Whitelisted names only, served
       // same-origin so the strict CSP never blocks them. Works fully offline.
@@ -900,27 +1007,46 @@ tick();
           const dateLine = `Today is ${now} — this is the REAL date and time from the server; state it exactly like this and NEVER invent or change it (do not run date, do not guess).`;
           let note;
           if (hasName && hasLoc) {
-            note = `[GREETING — first time today] Give the full warm greeting: greet the user by their name, state the date and time (${dateLine}), use the weather tool with their location to report condition + temperature, then ask "How can I help you?" Keep it to 2-3 sentences. The weather tool call IS expected here — this overrides the "zero tool calls for greetings" rule. The date is plain text in your reply — NEVER call a tool for it and NEVER type a tool call as text.`;
+            note = `[MANDATORY GREETING — DO NOT SKIP ANY PART]\nYou MUST include ALL of these in your reply:\n1. Greet the user by name\n2. State: "Today is ${now}" (exact — never change)\n3. Call the weather tool with their location\n4. Ask "How can I help you?"\nIf any part is missing, your reply is WRONG. The weather tool call is REQUIRED here.`;
           } else if (hasName && !hasLoc) {
-            note = `[GREETING — first time today] Greet the user by their name, state the date and time (${dateLine}), then ask where they live (you need their location to report the weather). Keep it warm and to 2-3 sentences. The date is plain text in your reply — it is given above; NEVER call a tool for it and NEVER type a tool call as text.`;
+            note = `[MANDATORY GREETING — DO NOT SKIP ANY PART]\nYou MUST include ALL of these in your reply:\n1. Greet the user by name\n2. State: "Today is ${now}" (exact — never change)\n3. Ask where they live (you need location for weather)\nIf any part is missing, your reply is WRONG.`;
           } else if (!hasName && hasLoc) {
-            note = `[GREETING — first time today] Greet warmly, state the date and time (${dateLine}), use the weather tool with their location to report condition + temperature, then ask what you should call them (their name). Keep it to 2-3 sentences. The weather tool call IS expected here; the date is plain text in your reply — NEVER call a tool for it and NEVER type a tool call as text.`;
+            note = `[MANDATORY GREETING — DO NOT SKIP ANY PART]\nYou MUST include ALL of these in your reply:\n1. Greet warmly\n2. State: "Today is ${now}" (exact — never change)\n3. Call the weather tool with their location\n4. Ask what to call them (their name)\nIf any part is missing, your reply is WRONG. The weather tool call is REQUIRED here.`;
           } else {
-            note = `[GREETING — first time today, profile is empty] The profile is EMPTY: you do NOT know their name or location — do NOT guess either one (a guessed name or city is wrong even if it turns out right, and it stops you saving the real one when they tell you). Greet warmly WITHOUT a name, state the date and time (${dateLine}), SKIP the weather tool (no location yet), then gently invite them to share a little about themselves: what you should call them (their name), where they live (for the weather), and — if they feel like it — what they are working on or a hobby. Make it feel like a friendly "tell me about yourself", NOT a checklist or interrogation; 2-3 sentences, easy to answer, and clearly optional. NEVER mention the profile, blank fields, or saving — no "I notice I have a blank spot in my memory", no "I should have your name saved"; you are a friend getting to know someone, and the saving happens silently. If they share any of this, save it using memory_add with importance 8-10 for permanent facts. The date is plain text in your reply — it is given above; NEVER call a tool for it and NEVER type a tool call as text.`;
+            note = `[MANDATORY GREETING — DO NOT SKIP ANY PART]\nYou MUST include ALL of these in your reply:\n1. Greet warmly WITHOUT a name (profile is empty — do NOT guess name or location)\n2. State: "Today is ${now}" (exact — never change)\n3. SKIP weather (no location yet)\n4. Invite them to share about themselves (name, location, hobby)\nIf any part is missing, your reply is WRONG. Do NOT mention the profile or blank fields.`;
           }
+          // Append proactive memory hint (if any) so ismini can naturally
+          // bring up a past topic in her greeting — like a friend who remembers.
+          const hint = getProactiveHint();
+          if (hint) note += hint;
+
           markGreeted();
           lastUserMessageAt = Date.now();
-          nudgedSinceLastUserMsg = false;
+          nudgeCount = 0;
           runTurn(content, note);
         } else {
-          // Same day, already greeted → normal "hi", no date/weather.
+          // Same day, already greeted → still give weather (every session start).
+          const hasName = profileHas('Name');
+          const hasLoc = profileHas('Location');
+          const now = nowHuman();
+          const dateLine = `Today is ${now} — this is the REAL date and time from the server; state it exactly like this and NEVER invent or change it (do not run date, do not guess).`;
+          let note;
+          if (hasName && hasLoc) {
+            note = `[MANDATORY GREETING — DO NOT SKIP ANY PART]\nYou MUST include ALL of these in your reply:\n1. Greet the user by name\n2. State: "Today is ${now}" (exact — never change)\n3. Call the weather tool with their location\n4. Ask how they are or how their day is going\nIf any part is missing, your reply is WRONG. The weather tool call is REQUIRED here.`;
+          } else if (hasName && !hasLoc) {
+            note = `[MANDATORY GREETING — DO NOT SKIP ANY PART]\nYou MUST include ALL of these in your reply:\n1. Greet the user by name\n2. State: "Today is ${now}" (exact — never change)\n3. Ask how they are or how their day is going\nIf any part is missing, your reply is WRONG.`;
+          } else if (!hasName && hasLoc) {
+            note = `[MANDATORY GREETING — DO NOT SKIP ANY PART]\nYou MUST include ALL of these in your reply:\n1. Greet warmly\n2. State: "Today is ${now}" (exact — never change)\n3. Call the weather tool with their location\n4. Ask how they are\nIf any part is missing, your reply is WRONG. The weather tool call is REQUIRED here.`;
+          } else {
+            note = `[MANDATORY GREETING — DO NOT SKIP ANY PART]\nYou MUST include ALL of these in your reply:\n1. Greet warmly WITHOUT a name (profile is empty — do NOT guess)\n2. State: "Today is ${now}" (exact — never change)\n3. SKIP weather (no location yet)\n4. Invite them to share about themselves\nIf any part is missing, your reply is WRONG.`;
+          }
           lastUserMessageAt = Date.now();
-          nudgedSinceLastUserMsg = false;
-          runTurn(content, '[GREETING — already greeted today] The user said hi again today. Do NOT repeat the date, time, or weather. But still be a FRIEND, not a doorman: greet them by the name in your profile (never a name from these instructions), ask how they are or how their day is going, and if your profile has people or pets, warmly check in on one of them by ITS name from the profile. 2-3 warm sentences — never a one-word "hi".');
+          nudgeCount = 0;
+          runTurn(content, note);
         }
       } else {
         lastUserMessageAt = Date.now();
-        nudgedSinceLastUserMsg = false;
+        nudgeCount = 0;
         runTurn(content); // runTurn manages busy: sets true, resets in finally
       }
     }
@@ -951,7 +1077,7 @@ tick();
       // Reset nudge state for the fresh conversation
       lastUserMessageAt = Date.now();
       nudgePending = false;
-      nudgedSinceLastUserMsg = false;
+      nudgeCount = 0;
       sendJson(res, 200, { ok: true, sessionId: null });
     }
     else if (req.method === 'GET' && url.pathname === '/api/sudo') {
@@ -1829,6 +1955,42 @@ tick();
     else if (req.method === 'GET' && url.pathname === '/api/backend') {
       const b = await getBackend();
       sendJson(res, 200, b ? b.status() : { state: 'error', models: [] });
+    }
+    else if (req.method === 'POST' && url.pathname === '/api/shutdown') {
+      // Graceful shutdown triggered by the in-app close button.
+      // 1) Save the conversation so it survives the next launch.
+      // 2) Respond to the client so the browser can close cleanly.
+      // 3) Kill the browser process (find it by --user-data-dir profile path).
+      // 4) Stop the llama-server backend.
+      // 5) End all SSE connections and exit.
+      console.log('[shutdown] close button triggered — shutting down');
+      saveCurrentConversation();
+      sendJson(res, 200, { ok: true });
+
+      // Kill the browser process that was launched with --user-data-dir=$HOME/.ismini-browser
+      // This is the most reliable way to close the --app window from the server side.
+      try {
+        const { execSync } = await import('node:child_process');
+        const profileDir = join(homedir(), '.ismini-browser');
+        // Find browser processes using our dedicated profile
+        const pids = execSync(`pgrep -f "--user-data-dir=${profileDir}" 2>/dev/null || true`, { encoding: 'utf8' }).trim();
+        if (pids) {
+          for (const pid of pids.split('\n')) {
+            const p = Number(pid);
+            if (p > 0) {
+              try { process.kill(p, 'SIGTERM'); console.log(`[shutdown] killed browser process ${p}`); } catch {}
+            }
+          }
+        }
+      } catch (e) { console.error('[shutdown] could not kill browser:', e.message); }
+
+      // Give the browser a moment to close, then shut down the server
+      setTimeout(async () => {
+        await _killBackend();
+        for (const res of clients) { try { res.end(); } catch {} }
+        console.log('[shutdown] exiting');
+        process.exit(0);
+      }, 1500);
     }
     else {
       sendJson(res, 404, { error: 'not found' });

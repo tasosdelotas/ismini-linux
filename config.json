@@ -28,7 +28,7 @@
       "recall",
       "skills"
     ],
-    "sudo": true
+    "sudo": false
   },
   "windowSize": {
     "width": 1440,
